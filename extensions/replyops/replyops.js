@@ -380,7 +380,7 @@
         getJson('/v1/learning/releases'),
       ]);
       const r = rel.releases;
-      const none = msg('None yet.');
+      const none = () => msg('None yet.'); // a fresh node per empty section
       return el('div', {}, [
         banner('learning', 'Learning side: synthetic data only. Sealed-test cases and hidden reference replies are never shown; values are handles, digests, codes and counts.'),
         section('Conversions and gate reports', [conv.conversions.length ? table(
@@ -394,7 +394,7 @@
               onclick: () => { state.conversionId = c.conversion_id; render(); },
             }),
           ]),
-        ) : none]),
+        ) : none()]),
         section('Approved snapshots', [snaps.snapshots.length ? table(
           ['Snapshot', 'Dataset', 'Source', 'Messages', 'Threads', 'Integrity', 'Sealed test', 'Learning eligible', 'Revoked', 'Approver', ''],
           snaps.snapshots.map((s) => [
@@ -406,11 +406,11 @@
               onclick: () => { state.messagesTarget = { kind: 'snapshot', id: s.snapshot_id, backTab: 'learning' }; render(); },
             }),
           ]),
-        ) : none]),
+        ) : none()]),
         section('Source-family splits', [splits.splits.length ? el('div', {}, splits.splits.map((s) => el('details', { className: 'ro-details' }, [
           el('summary', { text: s.dataset_id + ' · ' + s.family_count + ' families · ' + Object.entries(s.counts).map(([k, v]) => k + ' ' + v).join(', ') }),
           table(['Family (opaque handle)', 'Split', 'Order', 'Threads', 'Messages'], s.families.map((f) => [f.family, f.split, f.order, f.threads, f.messages])),
-        ]))) : none], 'Assigned before generation and immutable; handles are keyed and reveal no thread or subject.'),
+        ]))) : none()], 'Assigned before generation and immutable; handles are keyed and reveal no thread or subject.'),
         section('Replay reports', [replays.replays.length ? table(
           ['Replay', 'Dataset', 'Split', 'Cases', 'Leakage free', 'Mean token F1', 'Operator', 'Ran (UTC)', ''],
           replays.replays.map((p) => [
@@ -422,23 +422,23 @@
               onclick: () => { state.replayId = p.replay_id; render(); },
             }),
           ]),
-        ) : none], 'Offline fake-LM scores are pipeline checks, not quality claims. Per-case drafts and references are shown for development splits only.'),
+        ) : none()], 'Offline fake-LM scores are pipeline checks, not quality claims. Per-case drafts and references are shown for development splits only.'),
         section('Optimization jobs', [opts.optimizations.length ? table(
           ['Job', 'Status', 'Code', 'Component', 'Learning cases', 'Candidate', 'Promotable', 'Operator', 'Started (UTC)'],
           opts.optimizations.map((o) => [o.job_id, chip(o.status), o.code, o.component, o.learning_cases, short(o.candidate_digest), o.promotable, o.operator, when(o.started_at)]),
-        ) : none]),
+        ) : none()]),
         section('Independent evaluations', [evals.evaluations.length ? table(
           ['Evaluation', 'Job', 'Decision', 'Gain', '95% CI', 'Reasons', 'Holdout fresh', 'Report', 'Evaluator'],
           evals.evaluations.map((e) => {
             const rep = e.report || {};
             return [e.evaluation_id, e.job_id, chip(e.decision, e.decision === 'retain' ? 'ok' : 'warn'), rep.gain, rep.ci95 ? '[' + rep.ci95.join(', ') + ']' : '—', rep.reasons, rep.holdout_fresh, e.report_integrity, e.evaluator];
           }),
-        ) : none]),
+        ) : none()]),
         section('Program releases', [
           dl([['Active', r.active_release || (r.baseline_active ? 'shipped baseline' : 'none')], ['Pointer integrity', r.pointer_integrity]]),
           r.releases.length ? table(['Release', 'Job', 'Evaluation', 'Program', 'Evaluation passed', 'Integrity', 'State', 'Created by'],
             r.releases.map((x) => [x.release_id, x.job_id, x.evaluation_id, short(x.program_digest), x.evaluation_passed, x.integrity, chip(x.revoked ? 'revoked' : x.active ? 'active' : 'inactive', x.revoked ? 'blocked' : x.active ? 'ok' : ''), x.created_by]),
-          ) : none,
+          ) : none(),
           r.audit.length ? el('details', { className: 'ro-details' }, [el('summary', { text: 'Release history (' + r.audit.length + ')' }),
             table(['At (UTC)', 'Action', 'Release', 'By'], r.audit.map((x) => [when(x.at), x.action, x.release_id, x.approver]))]) : null,
         ]),
