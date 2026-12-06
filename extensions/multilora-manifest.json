@@ -67,6 +67,37 @@
         "health_path": "/health",
         "proxy_auth": "token-v1"
       }
+    },
+    {
+      "id": "replyops",
+      "name": "ReplyOps",
+      "description": "Read-only ReplyOps panel: imports, unsent production drafts with a revision timeline per job, and the synthetic learning side (conversions, replays, evaluations, program releases) for one account.",
+      "scripts": [
+        "replyops/replyops.js"
+      ],
+      "stylesheets": [
+        "replyops/replyops.css"
+      ],
+      "permissions": {
+        "network_external": false,
+        "storage": {
+          "owned": true
+        }
+      },
+      "settings_schema": [
+        {
+          "key": "open_on_load",
+          "type": "boolean",
+          "label": "Open ReplyOps when WebUI loads",
+          "default": false
+        }
+      ],
+      "sidecar": {
+        "type": "loopback",
+        "origin": "http://127.0.0.1:8767",
+        "health_path": "/health",
+        "proxy_auth": "token-v1"
+      }
     }
   ]
 }

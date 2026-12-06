@@ -1,0 +1,435 @@
+/*
+ * ReplyOps (multi-lora workshop prompt-evolution-lab, Phase 5).
+ *
+ * A read-only panel over WebUI's chat for one ReplyOps account: imports, production drafting
+ * (unsent drafts of the owner's own mail, with a revision timeline per job) and the learning
+ * side (synthetic only). All data comes from the ReplyOps sidecar through WebUI's fixed,
+ * same-origin proxy path, which injects the token-v1 secret. This script never sees or stores
+ * that token, stores nothing but the last opened tab, and has no buttons that change
+ * anything: drafting, review, correction and release commands stay on the replyops CLI.
+ *
+ * Source mail text is fetched only when the operator opens a draft's context view, kept in
+ * memory, and dropped when the panel closes. Everything is built with DOM APIs and
+ * textContent; no innerHTML.
+ */
+(() => {
+  'use strict';
+
+  const EXT_ID = 'replyops';
+  const ROOT_ID = 'replyops-panel';
+  if (document.getElementById(ROOT_ID)) return;
+
+  // Mount-relative (no leading slash) so it works behind a reverse-proxy subpath.
+  const SIDECAR = 'api/extensions/' + EXT_ID + '/sidecar';
+  const ext = window.hermesExt && typeof window.hermesExt.register === 'function'
+    ? window.hermesExt.register(EXT_ID)
+    : null;
+  const settings = ext ? ext.settings : null;
+  const storage = ext ? ext.storage : null;
+
+  const STATUS_HELP = {
+    401: 'The sidecar rejected the proxy token. Restart it with the same HERMES_WEBUI_STATE_DIR as WebUI.',
+    403: 'Not allowed. Either proxy consent for "replyops" is missing (Settings → Extensions; WebUI needs a password), or the OS user running the sidecar is not a pinned operator of this account.',
+    404: 'Not found (unknown job, or the profile is not bound to a ReplyOps account).',
+    409: 'The sidecar refused this view (see its code).',
+    502: 'WebUI could not reach the ReplyOps sidecar. Start it with: uv run replyops-sidecar --profile <profile> (in workshops/prompt-evolution-lab).',
+    503: 'The sidecar is not ready: grant proxy consent for "replyops", or check --home (no ReplyOps registry there yet).',
+    504: 'The sidecar did not answer in time.',
+  };
+  const TABS = [
+    { id: 'overview', title: 'Overview' },
+    { id: 'imports', title: 'Imports' },
+    { id: 'drafting', title: 'Production drafting' },
+    { id: 'learning', title: 'Learning (synthetic)' },
+    { id: 'audit', title: 'Audit' },
+  ];
+
+  function el(tag, attrs, children) {
+    const node = document.createElement(tag);
+    Object.entries(attrs || {}).forEach(([key, value]) => {
+      if (value === undefined || value === null || value === false) return;
+      if (key === 'text') node.textContent = String(value);
+      else if (key === 'className') node.className = value;
+      else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+      else node.setAttribute(key, value === true ? '' : String(value));
+    });
+    (children || []).forEach((child) => child && node.appendChild(child));
+    return node;
+  }
+
+  function msg(text, isError) {
+    return el('p', { className: isError ? 'ro-msg ro-msg-error' : 'ro-msg', text });
+  }
+
+  async function getJson(path) {
+    let resp;
+    try {
+      resp = await fetch(SIDECAR + path, {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+    } catch (err) {
+      throw new Error('Network error while contacting WebUI.');
+    }
+    if (!resp.ok) {
+      throw new Error(STATUS_HELP[resp.status] || ('Sidecar request failed (HTTP ' + resp.status + ').'));
+    }
+    return resp.json();
+  }
+
+  // ---- small renderers --------------------------------------------------------------------
+  const short = (value, n) => (value ? String(value).slice(0, n || 12) : '—');
+  const when = (value) => (value ? String(value).replace('T', ' ').slice(0, 16) : '—');
+  const show = (value) => {
+    if (value === null || value === undefined || value === '') return '—';
+    if (typeof value === 'boolean') return value ? 'yes' : 'no';
+    if (Array.isArray(value)) return value.length ? value.join(', ') : '—';
+    if (typeof value === 'object') return JSON.stringify(value);
+    return String(value);
+  };
+
+  function chip(text, kind) {
+    const safe = String(text).toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    return el('span', { className: 'ro-chip' + (kind ? ' ro-chip-' + kind : ' ro-chip-' + safe), text: String(text).replace(/_/g, ' ') });
+  }
+
+  function table(headers, rows) {
+    return el('div', { className: 'ro-table-wrap' }, [el('table', { className: 'ro-table' }, [
+      el('thead', {}, [el('tr', {}, headers.map((h) => el('th', { scope: 'col', text: h })))]),
+      el('tbody', {}, rows.map((r) => el('tr', {}, r.map((c) => (c instanceof Node ? el('td', {}, [c]) : el('td', { text: show(c) })))))),
+    ])]);
+  }
+
+  function dl(pairs) {
+    const list = el('dl', { className: 'ro-dl' });
+    pairs.forEach(([k, v]) => {
+      list.appendChild(el('dt', { text: k }));
+      list.appendChild(v instanceof Node ? el('dd', {}, [v]) : el('dd', { text: show(v) }));
+    });
+    return list;
+  }
+
+  function section(title, children, note) {
+    return el('section', { className: 'ro-section' }, [
+      el('h3', { text: title }),
+      note ? el('p', { className: 'ro-note', text: note }) : null,
+      ...children,
+    ]);
+  }
+
+  function banner(kind, text) {
+    return el('p', { className: 'ro-banner ro-banner-' + kind, role: 'note', text });
+  }
+
+  const NOT_SENT = 'Not sent. Every draft here is an unsent draft for human review; nothing in ReplyOps sends mail. Review, revise and approve with the replyops CLI.';
+
+  // ---- shell ------------------------------------------------------------------------------
+  const tabBar = el('div', { className: 'ro-tabs', role: 'tablist', 'aria-label': 'ReplyOps sections' });
+  const body = el('div', { className: 'ro-body', role: 'tabpanel', 'aria-live': 'polite' });
+  const subtitle = el('p', { className: 'ro-subtitle', text: 'Read-only' });
+  const refreshBtn = el('button', { type: 'button', className: 'ro-icon-btn', 'aria-label': 'Refresh', title: 'Refresh', text: '↻' });
+  const closeBtn = el('button', { type: 'button', className: 'ro-icon-btn', 'aria-label': 'Close ReplyOps', title: 'Close (Esc)', text: '×' });
+  const root = el('section', { id: ROOT_ID, className: 'ro-root', 'aria-label': 'ReplyOps', hidden: true }, [
+    el('header', { className: 'ro-topbar' }, [
+      el('div', {}, [el('h2', { className: 'ro-title', text: 'ReplyOps' }), subtitle]),
+      el('div', { className: 'ro-actions' }, [refreshBtn, closeBtn]),
+    ]),
+    tabBar,
+    body,
+    el('footer', { className: 'ro-footer', text: 'Read-only view. ' + NOT_SENT }),
+  ]);
+  const toggle = el('button', {
+    type: 'button', id: 'replyops-toggle', className: 'ro-toggle',
+    'aria-controls': ROOT_ID, 'aria-expanded': 'false', text: 'ReplyOps',
+  });
+
+  const state = { tab: (storage && storage.get('lastTab')) || 'overview', job: null };
+  let generation = 0; // ignores responses for a view the user already left
+
+  function setOpen(open) {
+    root.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    if (open) render();
+    else {
+      state.job = null;
+      body.replaceChildren(); // drop any source text from the DOM
+    }
+  }
+
+  function renderTabs() {
+    tabBar.replaceChildren(...TABS.map((t) => el('button', {
+      type: 'button', role: 'tab', className: 'ro-tab' + (t.id === 'learning' ? ' ro-tab-learning' : t.id === 'drafting' ? ' ro-tab-production' : ''),
+      'aria-selected': String(state.tab === t.id), text: t.title,
+      onclick: () => { state.tab = t.id; state.job = null; if (storage) storage.set('lastTab', t.id); render(); },
+    })));
+  }
+
+  async function render() {
+    renderTabs();
+    const mine = ++generation;
+    body.replaceChildren(msg('Loading…'));
+    let node;
+    try {
+      node = state.job ? await views.job(state.job) : await views[state.tab]();
+    } catch (err) {
+      node = msg(err.message, true);
+    }
+    if (mine === generation) body.replaceChildren(node);
+  }
+
+  // ---- views ------------------------------------------------------------------------------
+  const views = {
+    async overview() {
+      const data = (await getJson('/v1/overview')).overview;
+      const a = data.account;
+      subtitle.textContent = 'Account ' + a.account_id + ' · profile ' + a.hermes_profile + ' · read-only';
+      const counts = (obj) => Object.keys(obj).length
+        ? el('ul', { className: 'ro-counts' }, Object.entries(obj).map(([k, v]) => el('li', { text: k.replace('/', ' · ').replace(/_/g, ' ') + ': ' + v })))
+        : el('span', { text: 'none' });
+      return el('div', {}, [
+        banner('notsent', NOT_SENT),
+        data.registry.demo_home ? banner('demo', 'Demo home (replyops demo): fictional data; simulated approvals are never trusted outside the demo.') : null,
+        section('Account', [dl([
+          ['Account', a.account_id], ['Hermes profile', a.hermes_profile],
+          ['Fictional demo account', a.fictional_demo], ['Learning consent', a.learning_consent],
+          ['Owned addresses', a.owned_address_count], ['Config pinned', when(data.registry.config_pinned_at)],
+          ['Config digest', short(data.registry.config_digest, 16)],
+          ['Job ledger', data.ledger_available ? 'available' : 'not found (no drafts yet)'],
+        ])]),
+        el('div', { className: 'ro-split' }, [
+          section('Production side', [dl([
+            ['Imports', counts(data.counts.imports)], ['Drafting jobs', counts(data.counts.jobs)],
+            ['Corrections (metadata)', data.counts.corrections],
+          ])], 'Production drafting may use your own real mail. Drafts stay unsent and never become learning material.'),
+          section('Learning side', [dl([
+            ['Conversions', data.counts.conversions], ['Approved snapshots', data.counts.snapshots],
+            ['Replays', data.counts.replays], ['Optimization jobs', data.counts.optimization_jobs],
+            ['Evaluations', data.counts.evaluations], ['Program releases', data.counts.program_releases],
+            ['Active program', data.active_release || (data.baseline_active ? 'shipped baseline' : 'none (check releases)')],
+          ])], 'Synthetic only: converted or declared data after second-operator approval.'),
+        ]),
+      ]);
+    },
+
+    async imports() {
+      const items = (await getJson('/v1/imports')).imports;
+      if (!items.length) return msg('No imports yet.');
+      return el('div', {}, [
+        banner('info', 'Metadata only: no subjects, bodies or addresses. Real (default) imports are production input and stay quarantined from learning.'),
+        table(['Dataset', 'Class', 'Source', 'Stage', 'Records', 'Duplicates', 'Records digest', 'Blocking codes', 'Snapshot', 'Imported (UTC)'],
+          items.map((i) => [
+            i.dataset_id,
+            chip(i.input_class === 'real' ? 'real · production' : 'synthetic', i.input_class === 'real' ? 'production' : 'learning'),
+            i.class_source, chip(i.stage), i.record_count, i.duplicate_count, short(i.records_digest),
+            i.blocking_codes, i.snapshot ? short(i.snapshot.snapshot_id, 20) + ' (' + i.snapshot.integrity + ')' : '—',
+            when(i.imported_at),
+          ])),
+      ]);
+    },
+
+    async drafting() {
+      const data = await getJson('/v1/jobs');
+      const jobs = data.jobs;
+      const corrections = (await getJson('/v1/corrections')).corrections;
+      const list = jobs.length ? table(['Job', 'Mode', 'Status', 'Review state', 'Revisions', 'Source integrity', 'Program release', 'Updated (UTC)', ''],
+        jobs.map((j) => [
+          j.job_id,
+          chip(j.mode === 'production' ? 'production · real' : 'synthetic', j.mode === 'production' ? 'production' : 'learning'),
+          chip(j.status), chip(j.approval_state, stateKind(j.approval_state)), j.revisions,
+          j.snapshot_integrity, j.release_id || 'baseline', when(j.updated_at),
+          el('button', { type: 'button', className: 'ro-link', text: 'Open', onclick: () => { state.job = j.job_id; render(); } }),
+        ])) : msg('No drafting jobs yet. Draft with: uv run replyops --profile <profile> draft <dataset> --thread <thread>');
+      return el('div', {}, [
+        banner('notsent', NOT_SENT),
+        list,
+        section('Corrections (metadata only)', [corrections.length ? table(
+          ['Correction', 'Job', 'Draft hash', 'Reason', 'Class', 'Stage', 'Operator', 'Blocking codes'],
+          corrections.map((c) => [c.correction_id, c.job_id, short(c.draft_hash), c.reason_code, c.input_class, chip(c.stage), c.operator, c.blocking_codes]),
+        ) : msg('None.')], 'Correction texts are never shown here; real corrections stay quarantined.'),
+      ]);
+    },
+
+    async job(jobId) {
+      const data = await getJson('/v1/jobs/' + encodeURIComponent(jobId));
+      const job = data.job;
+      const back = el('button', { type: 'button', className: 'ro-link', text: '← All jobs', onclick: () => { state.job = null; render(); } });
+      const production = job.mode === 'production';
+      const contextBox = el('div', { className: 'ro-context' });
+      const contextBtn = el('button', {
+        type: 'button', className: 'ro-btn',
+        text: production ? 'Show source context (your real mail, up to the cutoff)' : 'Show source context (synthetic, up to the cutoff)',
+        onclick: async () => {
+          contextBox.replaceChildren(msg('Loading…'));
+          try {
+            contextBox.replaceChildren(renderContext(await getJson('/v1/jobs/' + encodeURIComponent(jobId) + '/context')));
+          } catch (err) {
+            contextBox.replaceChildren(msg(err.message, true));
+          }
+        },
+      });
+      const timeline = el('ol', { className: 'ro-timeline' }, data.revisions.slice().reverse().map((r) => renderRevision(r)));
+      return el('div', {}, [
+        back,
+        el('h3', { className: 'ro-job-title', text: 'Job ' + job.job_id }),
+        banner('notsent', NOT_SENT + ' Approval binds one exact revision hash; any later revision makes it stale.'),
+        production ? banner('production', 'Production mode: drafted from your own real mail. This job, its revisions and corrections never become learning material.') : banner('learning', 'Synthetic source: an approved synthetic snapshot.'),
+        dl([
+          ['Mode', chip(job.mode || '—', production ? 'production' : 'learning')],
+          ['Status', chip(job.status)],
+          ['Review state', chip(data.approval_state, stateKind(data.approval_state))],
+          ['Approval valid', job.approval_valid === true ? 'yes' : 'no'],
+          ['Source integrity', job.snapshot_integrity],
+          ['Source', job.source_ref],
+          ['Source digest', short(job.source_digest, 16)],
+          ['Program release', job.release_id || 'baseline'],
+          ['Created / updated (UTC)', when(job.created_at) + ' / ' + when(job.updated_at)],
+          ['Send', chip('blocked: send_email', 'blocked')],
+        ]),
+        data.approval_state === 'STALE_REVISION' ? banner('stale', 'STALE_REVISION: the last approval names an older revision. The latest revision needs its own review.') : null,
+        section('Revision timeline (newest first)', [timeline]),
+        section('Corrections (metadata only)', [data.corrections.length ? table(
+          ['Correction', 'Draft hash', 'Reason', 'Class', 'Stage', 'Operator', 'Submitted (UTC)'],
+          data.corrections.map((c) => [c.correction_id, short(c.draft_hash), c.reason_code, c.input_class, chip(c.stage), c.operator, when(c.submitted_at)]),
+        ) : msg('None.')]),
+        section('Source context', [contextBtn, contextBox], 'Point-in-time: only the messages the drafting program could see, up to and including the target message. Loaded on request and never stored in the browser.'),
+      ]);
+    },
+
+    async learning() {
+      const [conv, snaps, splits, replays, opts, evals, rel] = await Promise.all([
+        getJson('/v1/learning/conversions'), getJson('/v1/learning/snapshots'),
+        getJson('/v1/learning/splits'), getJson('/v1/learning/replays'),
+        getJson('/v1/learning/optimizations'), getJson('/v1/learning/evaluations'),
+        getJson('/v1/learning/releases'),
+      ]);
+      const r = rel.releases;
+      const none = msg('None yet.');
+      return el('div', {}, [
+        banner('learning', 'Learning side: synthetic data only. Sealed-test cases and hidden reference replies are never shown; values are handles, digests, codes and counts.'),
+        section('Conversions and gate reports', [conv.conversions.length ? table(
+          ['Conversion', 'Scope', 'Status', 'Complete', 'Cases', 'Families', 'Gates (codes: counts)', 'Budget', 'Converter'],
+          conv.conversions.map((c) => [c.conversion_id, c.scope, chip(c.status), c.complete, c.case_count, c.families, gateSummary(c.gates), c.budget ? c.budget.attempts_used + '/' + c.budget.attempt_budget : '—', c.converter]),
+        ) : none]),
+        section('Approved snapshots', [snaps.snapshots.length ? table(
+          ['Snapshot', 'Dataset', 'Source', 'Messages', 'Threads', 'Integrity', 'Sealed test', 'Learning eligible', 'Revoked', 'Approver'],
+          snaps.snapshots.map((s) => [short(s.snapshot_id, 20), s.dataset_id, s.class_source, s.message_count, s.thread_count, s.integrity, s.sealed_test, s.learning_eligible, s.revoked, s.approver + (s.demo_simulated_approval ? ' (simulated)' : '')]),
+        ) : none]),
+        section('Source-family splits', [splits.splits.length ? el('div', {}, splits.splits.map((s) => el('details', { className: 'ro-details' }, [
+          el('summary', { text: s.dataset_id + ' · ' + s.family_count + ' families · ' + Object.entries(s.counts).map(([k, v]) => k + ' ' + v).join(', ') }),
+          table(['Family (opaque handle)', 'Split', 'Order', 'Threads', 'Messages'], s.families.map((f) => [f.family, f.split, f.order, f.threads, f.messages])),
+        ]))) : none], 'Assigned before generation and immutable; handles are keyed and reveal no thread or subject.'),
+        section('Replay reports', [replays.replays.length ? table(
+          ['Replay', 'Dataset', 'Split', 'Cases', 'Leakage free', 'Mean token F1', 'Operator', 'Ran (UTC)'],
+          replays.replays.map((p) => [p.replay_id, p.dataset_id, p.split, p.summary.counts && p.summary.counts.cases, p.summary.leakage_free, p.summary.metrics && p.summary.metrics.mean_reference_token_f1, p.operator, when(p.ran_at)]),
+        ) : none], 'Offline fake-LM scores are pipeline checks, not quality claims.'),
+        section('Optimization jobs', [opts.optimizations.length ? table(
+          ['Job', 'Status', 'Code', 'Component', 'Learning cases', 'Candidate', 'Promotable', 'Operator', 'Started (UTC)'],
+          opts.optimizations.map((o) => [o.job_id, chip(o.status), o.code, o.component, o.learning_cases, short(o.candidate_digest), o.promotable, o.operator, when(o.started_at)]),
+        ) : none]),
+        section('Independent evaluations', [evals.evaluations.length ? table(
+          ['Evaluation', 'Job', 'Decision', 'Gain', '95% CI', 'Reasons', 'Holdout fresh', 'Report', 'Evaluator'],
+          evals.evaluations.map((e) => {
+            const rep = e.report || {};
+            return [e.evaluation_id, e.job_id, chip(e.decision, e.decision === 'retain' ? 'ok' : 'warn'), rep.gain, rep.ci95 ? '[' + rep.ci95.join(', ') + ']' : '—', rep.reasons, rep.holdout_fresh, e.report_integrity, e.evaluator];
+          }),
+        ) : none]),
+        section('Program releases', [
+          dl([['Active', r.active_release || (r.baseline_active ? 'shipped baseline' : 'none')], ['Pointer integrity', r.pointer_integrity]]),
+          r.releases.length ? table(['Release', 'Job', 'Evaluation', 'Program', 'Evaluation passed', 'Integrity', 'State', 'Created by'],
+            r.releases.map((x) => [x.release_id, x.job_id, x.evaluation_id, short(x.program_digest), x.evaluation_passed, x.integrity, chip(x.revoked ? 'revoked' : x.active ? 'active' : 'inactive', x.revoked ? 'blocked' : x.active ? 'ok' : ''), x.created_by]),
+          ) : none,
+          r.audit.length ? el('details', { className: 'ro-details' }, [el('summary', { text: 'Release history (' + r.audit.length + ')' }),
+            table(['At (UTC)', 'Action', 'Release', 'By'], r.audit.map((x) => [when(x.at), x.action, x.release_id, x.approver]))]) : null,
+        ]),
+      ]);
+    },
+
+    async audit() {
+      const rows = (await getJson('/v1/audit')).audit;
+      if (!rows.length) return msg('No audit entries.');
+      return el('div', {}, [
+        banner('info', 'Content-free audit trail (newest first): actor, action, handle, outcome and code only.'),
+        table(['At (UTC)', 'Actor', 'Action', 'Subject', 'Outcome', 'Code'],
+          rows.map((x) => [when(x.at), x.actor + (x.simulated ? ' (simulated)' : ''), x.action, x.subject, x.outcome, x.code])),
+      ]);
+    },
+  };
+
+  function stateKind(value) {
+    if (value === 'APPROVED') return 'ok';
+    if (value === 'STALE_REVISION' || value === 'APPROVAL_INVALID' || value === 'SOURCE_REVOKED') return 'warn';
+    return '';
+  }
+
+  function gateSummary(gates) {
+    if (!gates) return '—';
+    const parts = [];
+    Object.entries(gates).forEach(([gate, counts]) => {
+      const nonzero = Object.entries(counts || {}).filter(([, n]) => n);
+      parts.push(gate + (nonzero.length ? ' (' + nonzero.map(([k, n]) => k + ': ' + n).join(', ') + ')' : ''));
+    });
+    return parts.join('; ');
+  }
+
+  function renderRevision(r) {
+    const w = r.writer || {};
+    const cutoff = w.cutoff || {};
+    const plan = w.plan || null;
+    return el('li', { className: 'ro-rev' + (r.latest ? ' ro-rev-latest' : '') }, [
+      el('div', { className: 'ro-rev-head' }, [
+        el('strong', { text: 'Revision ' + r.revision }),
+        r.latest ? chip('latest', 'ok') : chip('superseded', ''),
+        r.revoked ? chip('revoked: ' + r.revoked, 'blocked') : null,
+        el('span', { className: 'ro-meta', text: ' hash ' + short(r.artifact_hash, 16) + ' · ' + when(r.created_at) + ' UTC · ' + (w.backend || '—') + (w.author ? ' by ' + w.author : '') }),
+      ]),
+      w.parent_hash ? el('p', { className: 'ro-meta', text: 'Revises ' + short(w.parent_hash, 16) + (w.reason ? ' · reason: ' + w.reason : '') }) : null,
+      r.reviews.length ? el('ul', { className: 'ro-reviews' }, r.reviews.map((v) => el('li', {}, [
+        chip(v.decision, v.decision === 'approve' ? (v.applies_to_latest && v.binding_valid ? 'ok' : 'warn') : 'blocked'),
+        el('span', { text: ' by ' + v.reviewer + ' · ' + when(v.created_at) + ' UTC' }),
+        v.decision === 'approve' && !v.applies_to_latest ? chip('STALE_REVISION', 'warn') : null,
+        v.binding_valid === false ? chip('binding invalid', 'warn') : null,
+      ]))) : null,
+      w.subject ? el('p', { className: 'ro-meta', text: 'Subject: ' + w.subject }) : null,
+      el('pre', { className: 'ro-draft', text: r.body || '(empty)' }),
+      el('div', { className: 'ro-rev-meta' }, [
+        r.uncertainties.length ? el('div', {}, [el('h4', { text: 'Uncertainties' }), el('ul', {}, r.uncertainties.map((u) => el('li', { text: u })))]) : null,
+        plan ? el('details', { className: 'ro-details' }, [el('summary', { text: 'Plan' }), el('pre', { className: 'ro-json', text: JSON.stringify(plan, null, 2) })]) : null,
+        r.evidence.length ? el('details', { className: 'ro-details' }, [el('summary', { text: 'Citations (' + r.evidence.length + ')' }),
+          table(['Context', 'Message', 'Content digest'], r.evidence.map((e) => [e.context_id, e.message_id, short(e.content_digest, 16)]))]) : null,
+        el('details', { className: 'ro-details' }, [el('summary', { text: 'Receipt' }), dl([
+          ['LM', w.lm || w.model], ['LM version', w.lm_version], ['Network', w.network], ['Program', w.program ? w.program + '@' + (w.program_version || '') : null],
+          ['Program release', w.program_release || 'baseline'], ['Program digest', short(w.program_digest, 16)],
+          ['Context digest', short(w.context_digest, 16)], ['Cutoff (UTC)', cutoff.sent_at], ['Later messages excluded', cutoff.excluded_later_messages],
+          ['Input class', w.input_class], ['Blocked actions', r.blocked_actions],
+        ])]),
+      ]),
+    ]);
+  }
+
+  function renderContext(ctx) {
+    if (!ctx.available) return msg('Context unavailable: ' + ctx.code + '. The source changed, was withdrawn or purged, or is restricted.', true);
+    return el('div', {}, [
+      banner(ctx.mode === 'production' ? 'production' : 'learning', (ctx.mode === 'production' ? 'Your real mail. ' : 'Synthetic messages. ') + ctx.note),
+      dl([['Cutoff (UTC)', ctx.cutoff], ['Later messages hidden', ctx.excluded_later_messages], ['Matches the draft’s context digest', ctx.matches_draft]]),
+      el('ol', { className: 'ro-messages' }, ctx.messages.map((m) => el('li', { className: 'ro-message' + (m.target ? ' ro-message-target' : '') }, [
+        el('p', { className: 'ro-meta', text: m.context_id + (m.target ? ' · target' : '') + ' · ' + m.direction + ' · ' + when(m.sent_at) + ' UTC' }),
+        el('p', { className: 'ro-meta', text: 'From ' + m.from + (m.to.length ? ' · to ' + m.to.join(', ') : '') }),
+        el('p', { className: 'ro-subject', text: m.subject }),
+        el('pre', { className: 'ro-draft', text: m.body }),
+      ]))),
+    ]);
+  }
+
+  toggle.addEventListener('click', () => setOpen(root.hidden));
+  closeBtn.addEventListener('click', () => setOpen(false));
+  refreshBtn.addEventListener('click', () => render());
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !root.hidden) setOpen(false);
+  });
+
+  document.body.appendChild(toggle);
+  document.body.appendChild(root);
+  if (settings && settings.get('open_on_load') === true) setOpen(true);
+})();

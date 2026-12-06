@@ -9,7 +9,8 @@ overview, the docs, commands to copy, and ready-made prompts for the chat box.
   `api/extensions/workshop-hub/sidecar/...` with `proxy_auth: token-v1`.
 - It never runs commands and never sends chat messages.
 - It is loaded through `../multilora-manifest.json`, which also lists the Workshop 5
-  `personadesk` Workbench. WebUI reads one manual manifest, so both must be listed there.
+  `personadesk` Workbench and the `replyops` panel (prompt-evolution-lab Phase 5). WebUI
+  reads one manual manifest, so every extension must be listed there.
 
 Start it from the multi-lora repository root with:
 
