@@ -104,6 +104,14 @@
 .ro-msg { color: var(--muted, #666); }
 .ro-msg-error { color: var(--danger, #b3261e); }
 
+.ro-side-by-side { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; align-items: start; }
+.ro-pane { padding: 12px; border: 1px solid var(--border, #e0e0e0); border-radius: 8px; background: var(--surface, #fff); }
+.ro-pane-title { margin: 0 0 8px; font-size: 0.95em; }
+.ro-triage-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.ro-preview { display: inline-block; max-width: 280px; color: var(--muted, #555); font-size: 0.9em; }
+.ro-threads { margin-top: 10px; }
+.ro-thread { margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--border, #e0e0e0); border-radius: 8px; }
+
 @media (max-width: 720px) {
   .ro-toggle { top: auto; bottom: 132px; right: 16px; }
   .ro-dl { grid-template-columns: 1fr; }

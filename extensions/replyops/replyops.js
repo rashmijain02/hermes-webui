@@ -145,7 +145,7 @@
     'aria-controls': ROOT_ID, 'aria-expanded': 'false', text: 'ReplyOps',
   });
 
-  const state = { tab: (storage && storage.get('lastTab')) || 'overview', job: null };
+  const state = { tab: (storage && storage.get('lastTab')) || 'overview', job: null, messagesTarget: null };
   let generation = 0; // ignores responses for a view the user already left
 
   function setOpen(open) {
@@ -154,6 +154,7 @@
     if (open) render();
     else {
       state.job = null;
+      state.messagesTarget = null;
       body.replaceChildren(); // drop any source text from the DOM
     }
   }
@@ -162,7 +163,7 @@
     tabBar.replaceChildren(...TABS.map((t) => el('button', {
       type: 'button', role: 'tab', className: 'ro-tab' + (t.id === 'learning' ? ' ro-tab-learning' : t.id === 'drafting' ? ' ro-tab-production' : ''),
       'aria-selected': String(state.tab === t.id), text: t.title,
-      onclick: () => { state.tab = t.id; state.job = null; if (storage) storage.set('lastTab', t.id); render(); },
+      onclick: () => { state.tab = t.id; state.job = null; state.messagesTarget = null; if (storage) storage.set('lastTab', t.id); render(); },
     })));
   }
 
@@ -172,7 +173,9 @@
     body.replaceChildren(msg('Loading…'));
     let node;
     try {
-      node = state.job ? await views.job(state.job) : await views[state.tab]();
+      if (state.job) node = await views.job(state.job);
+      else if (state.messagesTarget) node = await views.messages(state.messagesTarget);
+      else node = await views[state.tab]();
     } catch (err) {
       node = msg(err.message, true);
     }
@@ -217,15 +220,60 @@
       const items = (await getJson('/v1/imports')).imports;
       if (!items.length) return msg('No imports yet.');
       return el('div', {}, [
-        banner('info', 'Metadata only: no subjects, bodies or addresses. Real (default) imports are production input and stay quarantined from learning.'),
-        table(['Dataset', 'Class', 'Source', 'Stage', 'Records', 'Duplicates', 'Records digest', 'Blocking codes', 'Snapshot', 'Imported (UTC)'],
+        banner('info', 'Real (default) imports are production input and stay quarantined from learning. Open an import to inspect its stored messages (integrity-checked).'),
+        table(['Dataset', 'Class', 'Source', 'Stage', 'Records', 'Duplicates', 'Records digest', 'Blocking codes', 'Snapshot', 'Imported (UTC)', ''],
           items.map((i) => [
             i.dataset_id,
             chip(i.input_class === 'real' ? 'real · production' : 'synthetic', i.input_class === 'real' ? 'production' : 'learning'),
             i.class_source, chip(i.stage), i.record_count, i.duplicate_count, short(i.records_digest),
             i.blocking_codes, i.snapshot ? short(i.snapshot.snapshot_id, 20) + ' (' + i.snapshot.integrity + ')' : '—',
             when(i.imported_at),
+            el('button', {
+              type: 'button', className: 'ro-link', text: 'Messages',
+              onclick: () => { state.messagesTarget = { kind: 'import', id: i.dataset_id, backTab: 'imports' }; render(); },
+            }),
           ])),
+      ]);
+    },
+
+    async messages(target) {
+      const url = target.kind === 'snapshot'
+        ? '/v1/learning/snapshots/' + encodeURIComponent(target.id) + '/messages'
+        : '/v1/imports/' + encodeURIComponent(target.id) + '/messages';
+      const data = await getJson(url);
+      const back = el('button', {
+        type: 'button', className: 'ro-link',
+        text: target.backTab === 'learning' ? '← Back to Learning' : '← Back to Imports',
+        onclick: () => { state.messagesTarget = null; state.tab = target.backTab; render(); },
+      });
+      if (!data.available) {
+        return el('div', {}, [
+          back,
+          el('h3', { className: 'ro-job-title', text: 'Messages · ' + target.id }),
+          msg('Messages unavailable: ' + data.code + '.', true),
+        ]);
+      }
+      const production = data.mode === 'production';
+      return el('div', {}, [
+        back,
+        el('h3', { className: 'ro-job-title', text: 'Messages · ' + target.id }),
+        banner(production ? 'production' : 'learning',
+          (production ? 'Your real mail (production, integrity verified). ' : 'Approved synthetic snapshot (fictional messages, integrity verified). ') + data.note),
+        dl([
+          ['Dataset', data.dataset_id],
+          ['Snapshot', data.snapshot_id ? short(data.snapshot_id, 20) : '—'],
+          ['Threads', data.thread_count],
+          ['Messages', data.message_count],
+        ]),
+        el('div', { className: 'ro-threads' }, data.threads.map((t, idx) => el('details', { className: 'ro-details ro-thread', open: idx < 3 }, [
+          el('summary', { text: (t.subject || '(no subject)') + ' · ' + t.message_count + ' msg(s) · ' + when(t.started_at) + ' UTC' }),
+          el('ol', { className: 'ro-messages' }, t.messages.map((m) => el('li', { className: 'ro-message' }, [
+            el('p', { className: 'ro-meta', text: m.direction + ' · ' + when(m.sent_at) + ' UTC · ' + m.message_id }),
+            el('p', { className: 'ro-meta', text: 'From: ' + m.from + (m.to && m.to.length ? ' · To: ' + m.to.join(', ') : '') + (m.cc && m.cc.length ? ' · Cc: ' + m.cc.join(', ') : '') }),
+            el('p', { className: 'ro-subject', text: m.subject }),
+            el('pre', { className: 'ro-draft', text: m.body }),
+          ]))),
+        ]))),
       ]);
     },
 
@@ -233,14 +281,26 @@
       const data = await getJson('/v1/jobs');
       const jobs = data.jobs;
       const corrections = (await getJson('/v1/corrections')).corrections;
-      const list = jobs.length ? table(['Job', 'Mode', 'Status', 'Review state', 'Revisions', 'Source integrity', 'Program release', 'Updated (UTC)', ''],
-        jobs.map((j) => [
-          j.job_id,
-          chip(j.mode === 'production' ? 'production · real' : 'synthetic', j.mode === 'production' ? 'production' : 'learning'),
-          chip(j.status), chip(j.approval_state, stateKind(j.approval_state)), j.revisions,
-          j.snapshot_integrity, j.release_id || 'baseline', when(j.updated_at),
-          el('button', { type: 'button', className: 'ro-link', text: 'Open', onclick: () => { state.job = j.job_id; render(); } }),
-        ])) : msg('No drafting jobs yet. Draft with: uv run replyops --profile <profile> draft <dataset> --thread <thread>');
+      const list = jobs.length ? table(['Job', 'Mode', 'From', 'Subject', 'Preview', 'Triage', 'Review state', 'Rev', 'Integrity', 'Updated (UTC)', ''],
+        jobs.map((j) => {
+          const tp = j.target_preview || null;
+          const triageCell = j.triage
+            ? el('span', {}, [chip(j.triage.priority || '—'), chip(j.triage.tag || '—')])
+            : '—';
+          return [
+            j.job_id,
+            chip(j.mode === 'production' ? 'production · real' : 'synthetic', j.mode === 'production' ? 'production' : 'learning'),
+            tp ? tp.from : '—',
+            tp ? tp.subject : '—',
+            tp ? el('span', { className: 'ro-preview', text: tp.body_preview }) : '—',
+            triageCell,
+            chip(j.approval_state, stateKind(j.approval_state)),
+            j.revisions,
+            j.snapshot_integrity,
+            when(j.updated_at),
+            el('button', { type: 'button', className: 'ro-link', text: 'Open', onclick: () => { state.job = j.job_id; render(); } }),
+          ];
+        })) : msg('No drafting jobs yet. Draft with: uv run replyops --profile <profile> draft <dataset> --thread <thread>');
       return el('div', {}, [
         banner('notsent', NOT_SENT),
         list,
@@ -252,30 +312,42 @@
     },
 
     async job(jobId) {
-      const data = await getJson('/v1/jobs/' + encodeURIComponent(jobId));
+      const [data, ctx] = await Promise.all([
+        getJson('/v1/jobs/' + encodeURIComponent(jobId)),
+        getJson('/v1/jobs/' + encodeURIComponent(jobId) + '/context'),
+      ]);
       const job = data.job;
       const back = el('button', { type: 'button', className: 'ro-link', text: '← All jobs', onclick: () => { state.job = null; render(); } });
       const production = job.mode === 'production';
-      const contextBox = el('div', { className: 'ro-context' });
-      const contextBtn = el('button', {
-        type: 'button', className: 'ro-btn',
-        text: production ? 'Show source context (your real mail, up to the cutoff)' : 'Show source context (synthetic, up to the cutoff)',
-        onclick: async () => {
-          contextBox.replaceChildren(msg('Loading…'));
-          try {
-            contextBox.replaceChildren(renderContext(await getJson('/v1/jobs/' + encodeURIComponent(jobId) + '/context')));
-          } catch (err) {
-            contextBox.replaceChildren(msg(err.message, true));
-          }
-        },
-      });
+      const latest = data.revisions.length ? data.revisions[data.revisions.length - 1] : null;
+      const latestWriter = (latest && latest.writer) || {};
+      const outputPane = el('div', { className: 'ro-pane' }, [
+        el('h4', { className: 'ro-pane-title', text: 'Model output' + (latest ? ' (revision ' + latest.revision + ')' : '') }),
+        data.triage ? el('div', { className: 'ro-triage-bar' }, [
+          el('span', { className: 'ro-meta', text: 'Priority: ' }), chip(data.triage.priority || '—'),
+          el('span', { className: 'ro-meta', text: ' Tag: ' }), chip(data.triage.tag || '—'),
+          chip('not sent', 'blocked'),
+        ]) : el('div', { className: 'ro-triage-bar' }, [chip('not sent', 'blocked')]),
+        latestWriter.subject ? el('p', { className: 'ro-subject', text: latestWriter.subject }) : null,
+        latestWriter.plan ? el('details', { className: 'ro-details', open: true }, [
+          el('summary', { text: 'Plan (plan_write)' }),
+          el('pre', { className: 'ro-json', text: JSON.stringify(latestWriter.plan, null, 2) }),
+        ]) : null,
+        latest ? el('pre', { className: 'ro-draft', text: latest.body || '(empty)' }) : msg('No draft revision yet.'),
+      ]);
+      const inputPane = el('div', { className: 'ro-pane' }, [
+        el('h4', { className: 'ro-pane-title', text: 'Input email (point-in-time up to cutoff)' }),
+        renderContext(ctx),
+      ]);
       const timeline = el('ol', { className: 'ro-timeline' }, data.revisions.slice().reverse().map((r) => renderRevision(r)));
       return el('div', {}, [
         back,
         el('h3', { className: 'ro-job-title', text: 'Job ' + job.job_id }),
         banner('notsent', NOT_SENT + ' Approval binds one exact revision hash; any later revision makes it stale.'),
         production ? banner('production', 'Production mode: drafted from your own real mail. This job, its revisions and corrections never become learning material.') : banner('learning', 'Synthetic source: an approved synthetic snapshot.'),
-        dl([
+        data.approval_state === 'STALE_REVISION' ? banner('stale', 'STALE_REVISION: the last approval names an older revision. The latest revision needs its own review.') : null,
+        section('Input email and model output', [el('div', { className: 'ro-side-by-side' }, [inputPane, outputPane])]),
+        section('Job metadata', [dl([
           ['Mode', chip(job.mode || '—', production ? 'production' : 'learning')],
           ['Status', chip(job.status)],
           ['Review state', chip(data.approval_state, stateKind(data.approval_state))],
@@ -286,14 +358,12 @@
           ['Program release', job.release_id || 'baseline'],
           ['Created / updated (UTC)', when(job.created_at) + ' / ' + when(job.updated_at)],
           ['Send', chip('blocked: send_email', 'blocked')],
-        ]),
-        data.approval_state === 'STALE_REVISION' ? banner('stale', 'STALE_REVISION: the last approval names an older revision. The latest revision needs its own review.') : null,
+        ])]),
         section('Revision timeline (newest first)', [timeline]),
         section('Corrections (metadata only)', [data.corrections.length ? table(
           ['Correction', 'Draft hash', 'Reason', 'Class', 'Stage', 'Operator', 'Submitted (UTC)'],
           data.corrections.map((c) => [c.correction_id, short(c.draft_hash), c.reason_code, c.input_class, chip(c.stage), c.operator, when(c.submitted_at)]),
         ) : msg('None.')]),
-        section('Source context', [contextBtn, contextBox], 'Point-in-time: only the messages the drafting program could see, up to and including the target message. Loaded on request and never stored in the browser.'),
       ]);
     },
 
@@ -313,8 +383,16 @@
           conv.conversions.map((c) => [c.conversion_id, c.scope, chip(c.status), c.complete, c.case_count, c.families, gateSummary(c.gates), c.budget ? c.budget.attempts_used + '/' + c.budget.attempt_budget : '—', c.converter]),
         ) : none]),
         section('Approved snapshots', [snaps.snapshots.length ? table(
-          ['Snapshot', 'Dataset', 'Source', 'Messages', 'Threads', 'Integrity', 'Sealed test', 'Learning eligible', 'Revoked', 'Approver'],
-          snaps.snapshots.map((s) => [short(s.snapshot_id, 20), s.dataset_id, s.class_source, s.message_count, s.thread_count, s.integrity, s.sealed_test, s.learning_eligible, s.revoked, s.approver + (s.demo_simulated_approval ? ' (simulated)' : '')]),
+          ['Snapshot', 'Dataset', 'Source', 'Messages', 'Threads', 'Integrity', 'Sealed test', 'Learning eligible', 'Revoked', 'Approver', ''],
+          snaps.snapshots.map((s) => [
+            short(s.snapshot_id, 20), s.dataset_id, s.class_source, s.message_count, s.thread_count,
+            s.integrity, s.sealed_test, s.learning_eligible, s.revoked,
+            s.approver + (s.demo_simulated_approval ? ' (simulated)' : ''),
+            s.sealed_test ? chip('sealed', 'blocked') : el('button', {
+              type: 'button', className: 'ro-link', text: 'Messages',
+              onclick: () => { state.messagesTarget = { kind: 'snapshot', id: s.snapshot_id, backTab: 'learning' }; render(); },
+            }),
+          ]),
         ) : none]),
         section('Source-family splits', [splits.splits.length ? el('div', {}, splits.splits.map((s) => el('details', { className: 'ro-details' }, [
           el('summary', { text: s.dataset_id + ' · ' + s.family_count + ' families · ' + Object.entries(s.counts).map(([k, v]) => k + ' ' + v).join(', ') }),
