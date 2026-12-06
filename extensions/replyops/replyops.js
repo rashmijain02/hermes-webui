@@ -40,6 +40,7 @@
     { id: 'overview', title: 'Overview' },
     { id: 'imports', title: 'Imports' },
     { id: 'drafting', title: 'Production drafting' },
+    { id: 'triage', title: 'Triage eval' },
     { id: 'learning', title: 'Learning (synthetic)' },
     { id: 'audit', title: 'Audit' },
   ];
@@ -145,7 +146,7 @@
     'aria-controls': ROOT_ID, 'aria-expanded': 'false', text: 'ReplyOps',
   });
 
-  const state = { tab: (storage && storage.get('lastTab')) || 'overview', job: null, messagesTarget: null };
+  const state = { tab: (storage && storage.get('lastTab')) || 'overview', job: null, messagesTarget: null, replayId: null };
   let generation = 0; // ignores responses for a view the user already left
 
   function setOpen(open) {
@@ -155,6 +156,7 @@
     else {
       state.job = null;
       state.messagesTarget = null;
+      state.replayId = null;
       body.replaceChildren(); // drop any source text from the DOM
     }
   }
@@ -163,7 +165,7 @@
     tabBar.replaceChildren(...TABS.map((t) => el('button', {
       type: 'button', role: 'tab', className: 'ro-tab' + (t.id === 'learning' ? ' ro-tab-learning' : t.id === 'drafting' ? ' ro-tab-production' : ''),
       'aria-selected': String(state.tab === t.id), text: t.title,
-      onclick: () => { state.tab = t.id; state.job = null; state.messagesTarget = null; if (storage) storage.set('lastTab', t.id); render(); },
+      onclick: () => { state.tab = t.id; state.job = null; state.messagesTarget = null; state.replayId = null; if (storage) storage.set('lastTab', t.id); render(); },
     })));
   }
 
@@ -175,6 +177,7 @@
     try {
       if (state.job) node = await views.job(state.job);
       else if (state.messagesTarget) node = await views.messages(state.messagesTarget);
+      else if (state.replayId) node = await views.replay(state.replayId);
       else node = await views[state.tab]();
     } catch (err) {
       node = msg(err.message, true);
@@ -399,9 +402,17 @@
           table(['Family (opaque handle)', 'Split', 'Order', 'Threads', 'Messages'], s.families.map((f) => [f.family, f.split, f.order, f.threads, f.messages])),
         ]))) : none], 'Assigned before generation and immutable; handles are keyed and reveal no thread or subject.'),
         section('Replay reports', [replays.replays.length ? table(
-          ['Replay', 'Dataset', 'Split', 'Cases', 'Leakage free', 'Mean token F1', 'Operator', 'Ran (UTC)'],
-          replays.replays.map((p) => [p.replay_id, p.dataset_id, p.split, p.summary.counts && p.summary.counts.cases, p.summary.leakage_free, p.summary.metrics && p.summary.metrics.mean_reference_token_f1, p.operator, when(p.ran_at)]),
-        ) : none], 'Offline fake-LM scores are pipeline checks, not quality claims.'),
+          ['Replay', 'Dataset', 'Split', 'Cases', 'Leakage free', 'Mean token F1', 'Operator', 'Ran (UTC)', ''],
+          replays.replays.map((p) => [
+            p.replay_id, p.dataset_id, p.split, p.summary.counts && p.summary.counts.cases,
+            p.summary.leakage_free, p.summary.metrics && p.summary.metrics.mean_reference_token_f1,
+            p.operator, when(p.ran_at),
+            p.summary.sealed_test_exposure ? chip('sealed', 'blocked') : el('button', {
+              type: 'button', className: 'ro-link', text: 'Cases',
+              onclick: () => { state.replayId = p.replay_id; render(); },
+            }),
+          ]),
+        ) : none], 'Offline fake-LM scores are pipeline checks, not quality claims. Per-case drafts and references are shown for development splits only.'),
         section('Optimization jobs', [opts.optimizations.length ? table(
           ['Job', 'Status', 'Code', 'Component', 'Learning cases', 'Candidate', 'Promotable', 'Operator', 'Started (UTC)'],
           opts.optimizations.map((o) => [o.job_id, chip(o.status), o.code, o.component, o.learning_cases, short(o.candidate_digest), o.promotable, o.operator, when(o.started_at)]),
@@ -421,6 +432,86 @@
           r.audit.length ? el('details', { className: 'ro-details' }, [el('summary', { text: 'Release history (' + r.audit.length + ')' }),
             table(['At (UTC)', 'Action', 'Release', 'By'], r.audit.map((x) => [when(x.at), x.action, x.release_id, x.approver]))]) : null,
         ]),
+      ]);
+    },
+
+    async triage() {
+      const t = (await getJson('/v1/triage')).triage;
+      const pct = (v) => (v === null || v === undefined ? '—' : (v * 100).toFixed(1) + '% (' + v + ')');
+      return el('div', {}, [
+        banner('info', t.note + (t.labels_configured ? '' : ' Start the sidecar with --labels <labels.json> to compare against dataset labels.')),
+        section('Summary', [dl([
+          ['Triage jobs', t.total_triage_jobs],
+          ['Matched in --labels', t.labeled_jobs],
+          ['Priority accuracy', pct(t.priority_accuracy)],
+          ['Tag accuracy', pct(t.tag_accuracy)],
+        ])]),
+        t.priority_confusion.length ? el('div', { className: 'ro-split' }, [
+          section('Priority confusion (gold → predicted)', [table(
+            ['Gold', 'Predicted', 'Count', 'Match'],
+            t.priority_confusion.map((c) => [c.gold, c.predicted, c.count, chip(c.correct ? 'correct' : 'mismatch', c.correct ? 'ok' : 'warn')]),
+          )]),
+          section('Tag confusion (gold → predicted)', [table(
+            ['Gold', 'Predicted', 'Count', 'Match'],
+            t.tag_confusion.map((c) => [c.gold, c.predicted, c.count, chip(c.correct ? 'correct' : 'mismatch', c.correct ? 'ok' : 'warn')]),
+          )]),
+        ]) : null,
+        section('Per-job predictions', [t.rows.length ? table(
+          ['Job', 'Subject', 'Pred priority', 'Gold priority', 'Priority', 'Pred tag', 'Gold tag', 'Tag', ''],
+          t.rows.map((r) => [
+            r.job_id, r.subject || '—',
+            r.predicted_priority, r.gold_priority || '—',
+            r.priority_correct === null ? '—' : chip(r.priority_correct ? 'ok' : 'wrong', r.priority_correct ? 'ok' : 'warn'),
+            r.predicted_tag, r.gold_tag || '—',
+            r.tag_correct === null ? '—' : chip(r.tag_correct ? 'ok' : 'wrong', r.tag_correct ? 'ok' : 'warn'),
+            el('button', { type: 'button', className: 'ro-link', text: 'Open', onclick: () => { state.job = r.job_id; render(); } }),
+          ]),
+        ) : msg('No triage_reply jobs yet.')]),
+      ]);
+    },
+
+    async replay(replayId) {
+      const data = await getJson('/v1/learning/replays/' + encodeURIComponent(replayId));
+      const back = el('button', {
+        type: 'button', className: 'ro-link', text: '← Back to Learning',
+        onclick: () => { state.replayId = null; state.tab = 'learning'; render(); },
+      });
+      if (!data.available) {
+        return el('div', {}, [
+          back,
+          el('h3', { className: 'ro-job-title', text: 'Replay · ' + replayId }),
+          msg('Replay cases unavailable: ' + data.code + '.', true),
+        ]);
+      }
+      return el('div', {}, [
+        back,
+        el('h3', { className: 'ro-job-title', text: 'Replay · ' + replayId }),
+        banner('learning', data.note),
+        dl([
+          ['Dataset', data.dataset_id],
+          ['Splits', data.splits],
+          ['Leakage free', data.leakage_free],
+          ['Mean token F1', data.metrics && data.metrics.mean_reference_token_f1],
+          ['Prohibited claims', data.metrics && data.metrics.prohibited_claims],
+          ['Excluded after cutoff', data.counts && data.counts.excluded_after_cutoff],
+        ]),
+        section('Per-case replay (development splits only)', data.cases.map((c) => el('details', { className: 'ro-details ro-thread', open: true }, [
+          el('summary', {
+            text: c.case_id + ' · ' + c.split + ' · token F1 ' + show(c.reference_token_f1)
+              + ' · prohibited ' + c.prohibited_claims
+              + (c.prohibited_claim_codes && c.prohibited_claim_codes.length ? ' (' + c.prohibited_claim_codes.join(', ') + ')' : ''),
+          }),
+          el('div', { className: 'ro-side-by-side' }, [
+            el('div', { className: 'ro-pane' }, [
+              el('h4', { className: 'ro-pane-title', text: 'Replay draft' }),
+              el('pre', { className: 'ro-draft', text: c.draft_body || '(unavailable for non-fake LM)' }),
+            ]),
+            el('div', { className: 'ro-pane' }, [
+              el('h4', { className: 'ro-pane-title', text: 'Hidden reference (' + c.split + ' split)' }),
+              el('pre', { className: 'ro-draft', text: c.reference_body || '—' }),
+            ]),
+          ]),
+        ]))),
       ]);
     },
 
