@@ -226,17 +226,17 @@
       if (!items.length) return msg('No imports yet.');
       return el('div', {}, [
         banner('info', 'Real (default) imports are production input and stay quarantined from learning. Open an import to inspect its stored messages (integrity-checked).'),
-        table(['Dataset', 'Class', 'Source', 'Stage', 'Records', 'Duplicates', 'Records digest', 'Blocking codes', 'Snapshot', 'Imported (UTC)', ''],
+        table(['', 'Dataset', 'Class', 'Source', 'Stage', 'Records', 'Duplicates', 'Records digest', 'Blocking codes', 'Snapshot', 'Imported (UTC)'],
           items.map((i) => [
+            el('button', {
+              type: 'button', className: 'ro-link', text: 'Messages',
+              onclick: () => { state.messagesTarget = { kind: 'import', id: i.dataset_id, backTab: 'imports' }; render(); },
+            }),
             i.dataset_id,
             chip(i.input_class === 'real' ? 'real · production' : 'synthetic', i.input_class === 'real' ? 'production' : 'learning'),
             i.class_source, chip(i.stage), i.record_count, i.duplicate_count, short(i.records_digest),
             i.blocking_codes, i.snapshot ? short(i.snapshot.snapshot_id, 20) + ' (' + i.snapshot.integrity + ')' : '—',
             when(i.imported_at),
-            el('button', {
-              type: 'button', className: 'ro-link', text: 'Messages',
-              onclick: () => { state.messagesTarget = { kind: 'import', id: i.dataset_id, backTab: 'imports' }; render(); },
-            }),
           ])),
       ]);
     },
@@ -286,24 +286,24 @@
       const data = await getJson('/v1/jobs');
       const jobs = data.jobs;
       const corrections = (await getJson('/v1/corrections')).corrections;
-      const list = jobs.length ? table(['Job', 'Mode', 'From', 'Subject', 'Preview', 'Triage', 'Review state', 'Rev', 'Integrity', 'Updated (UTC)', ''],
+      const list = jobs.length ? table(['', 'Subject', 'Preview', 'Triage', 'Review state', 'From', 'Mode', 'Rev', 'Integrity', 'Updated (UTC)', 'Job'],
         jobs.map((j) => {
           const tp = j.target_preview || null;
           const triageCell = j.triage
             ? el('span', {}, [chip(j.triage.priority || '—'), chip(j.triage.tag || '—')])
             : '—';
           return [
-            j.job_id,
-            chip(j.mode === 'production' ? 'production · real' : 'synthetic', j.mode === 'production' ? 'production' : 'learning'),
-            tp ? tp.from : '—',
+            el('button', { type: 'button', className: 'ro-link', text: 'Open', onclick: () => { state.job = j.job_id; render(); } }),
             tp ? tp.subject : '—',
             tp ? el('span', { className: 'ro-preview', text: tp.body_preview }) : '—',
             triageCell,
             chip(j.approval_state, stateKind(j.approval_state)),
+            tp ? tp.from : '—',
+            chip(j.mode === 'production' ? 'production · real' : 'synthetic', j.mode === 'production' ? 'production' : 'learning'),
             j.revisions,
             j.snapshot_integrity,
             when(j.updated_at),
-            el('button', { type: 'button', className: 'ro-link', text: 'Open', onclick: () => { state.job = j.job_id; render(); } }),
+            j.job_id,
           ];
         })) : msg('No drafting jobs yet. Draft with: uv run replyops --profile <profile> draft <dataset> --thread <thread>');
       return el('div', {}, [
@@ -467,14 +467,15 @@
           )]),
         ]) : null,
         section('Per-job predictions', [t.rows.length ? table(
-          ['Job', 'Subject', 'Pred priority', 'Gold priority', 'Priority', 'Pred tag', 'Gold tag', 'Tag', ''],
+          ['', 'Subject', 'Pred priority', 'Gold priority', 'Priority', 'Pred tag', 'Gold tag', 'Tag', 'Job'],
           t.rows.map((r) => [
-            r.job_id, r.subject || '—',
+            el('button', { type: 'button', className: 'ro-link', text: 'Open', onclick: () => { state.job = r.job_id; render(); } }),
+            r.subject || '—',
             r.predicted_priority, r.gold_priority || '—',
             r.priority_correct === null ? '—' : chip(r.priority_correct ? 'ok' : 'wrong', r.priority_correct ? 'ok' : 'warn'),
             r.predicted_tag, r.gold_tag || '—',
             r.tag_correct === null ? '—' : chip(r.tag_correct ? 'ok' : 'wrong', r.tag_correct ? 'ok' : 'warn'),
-            el('button', { type: 'button', className: 'ro-link', text: 'Open', onclick: () => { state.job = r.job_id; render(); } }),
+            r.job_id,
           ]),
         ) : msg('No triage_reply jobs yet.')]),
       ]);
