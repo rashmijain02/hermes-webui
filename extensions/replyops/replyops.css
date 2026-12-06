@@ -22,6 +22,8 @@
 .ro-root {
   --ro-production: #8a3ffc;
   --ro-learning: #1e7d3a;
+  /* Themes that define only --surface (e.g. the dark theme) must not fall back to light grey. */
+  --ro-subtle: var(--surface2, var(--surface, #f3f4f6));
   position: fixed;
   inset: 0;
   z-index: 950;
@@ -41,7 +43,7 @@
 
 .ro-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 20px; border-bottom: 1px solid var(--border, #e0e0e0); }
 .ro-tab { padding: 4px 12px; border: 1px solid var(--border, #d0d0d0); border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
-.ro-tab[aria-selected="true"] { border-color: var(--accent, #0b57d0); background: var(--accent, #0b57d0); color: #fff; }
+.ro-tab[aria-selected="true"] { border-color: var(--accent, #0b57d0); background: var(--accent, #0b57d0); color: var(--accent-contrast, var(--bg, #fff)); }
 .ro-tab-production { border-left: 4px solid var(--ro-production); }
 .ro-tab-learning { border-left: 4px solid var(--ro-learning); }
 
@@ -53,7 +55,7 @@
 .ro-note { margin: 0 0 8px; color: var(--muted, #666); font-size: 0.88em; }
 .ro-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
 
-.ro-banner { margin: 0 0 10px; padding: 8px 12px; border-radius: 8px; border-left: 4px solid var(--border, #c0c0c0); background: var(--surface2, #f3f4f6); }
+.ro-banner { margin: 0 0 10px; padding: 8px 12px; border-radius: 8px; border-left: 4px solid var(--border, #c0c0c0); background: var(--ro-subtle); }
 .ro-banner-notsent { border-left-color: var(--danger, #b3261e); font-weight: 600; }
 .ro-banner-production { border-left-color: var(--ro-production); }
 .ro-banner-learning { border-left-color: var(--ro-learning); }
@@ -70,7 +72,7 @@
 .ro-dl dd { margin: 0; overflow-wrap: anywhere; }
 .ro-counts { margin: 0; padding-left: 18px; }
 
-.ro-chip { display: inline-block; margin: 0 4px 2px 0; padding: 1px 8px; border-radius: 999px; background: var(--surface2, #eef0f3); font-size: 0.8em; white-space: nowrap; }
+.ro-chip { display: inline-block; margin: 0 4px 2px 0; padding: 1px 8px; border-radius: 999px; background: var(--ro-subtle); font-size: 0.8em; white-space: nowrap; }
 .ro-chip-production { background: var(--ro-production); color: #fff; }
 .ro-chip-learning { background: var(--ro-learning); color: #fff; }
 .ro-chip-ok, .ro-chip-approved { background: var(--success, #1e7d3a); color: #fff; }
@@ -90,7 +92,7 @@
 .ro-rev h4 { margin: 8px 0 4px; font-size: 0.85em; color: var(--muted, #555); }
 .ro-reviews { margin: 6px 0; padding-left: 18px; }
 .ro-meta { margin: 4px 0; color: var(--muted, #666); font-size: 0.85em; overflow-wrap: anywhere; }
-.ro-draft { margin: 8px 0; padding: 8px 10px; border-radius: 6px; background: var(--surface2, #f6f7f9); white-space: pre-wrap; font: inherit; overflow-wrap: anywhere; }
+.ro-draft { margin: 8px 0; padding: 8px 10px; border-radius: 6px; background: var(--ro-subtle); white-space: pre-wrap; font: inherit; overflow-wrap: anywhere; }
 .ro-json { margin: 6px 0; white-space: pre-wrap; font: 12px/1.4 ui-monospace, "Cascadia Code", Consolas, monospace; overflow-wrap: anywhere; }
 .ro-details { margin: 6px 0; }
 .ro-details summary { cursor: pointer; color: var(--muted, #444); }
