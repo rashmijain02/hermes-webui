@@ -146,7 +146,7 @@
     'aria-controls': ROOT_ID, 'aria-expanded': 'false', text: 'ReplyOps',
   });
 
-  const state = { tab: (storage && storage.get('lastTab')) || 'overview', job: null, messagesTarget: null, replayId: null };
+  const state = { tab: (storage && storage.get('lastTab')) || 'overview', job: null, messagesTarget: null, replayId: null, conversionId: null };
   let generation = 0; // ignores responses for a view the user already left
 
   function setOpen(open) {
@@ -157,6 +157,7 @@
       state.job = null;
       state.messagesTarget = null;
       state.replayId = null;
+      state.conversionId = null;
       body.replaceChildren(); // drop any source text from the DOM
     }
   }
@@ -165,7 +166,7 @@
     tabBar.replaceChildren(...TABS.map((t) => el('button', {
       type: 'button', role: 'tab', className: 'ro-tab' + (t.id === 'learning' ? ' ro-tab-learning' : t.id === 'drafting' ? ' ro-tab-production' : ''),
       'aria-selected': String(state.tab === t.id), text: t.title,
-      onclick: () => { state.tab = t.id; state.job = null; state.messagesTarget = null; state.replayId = null; if (storage) storage.set('lastTab', t.id); render(); },
+      onclick: () => { state.tab = t.id; state.job = null; state.messagesTarget = null; state.replayId = null; state.conversionId = null; if (storage) storage.set('lastTab', t.id); render(); },
     })));
   }
 
@@ -178,6 +179,7 @@
       if (state.job) node = await views.job(state.job);
       else if (state.messagesTarget) node = await views.messages(state.messagesTarget);
       else if (state.replayId) node = await views.replay(state.replayId);
+      else if (state.conversionId) node = await views.conversion(state.conversionId);
       else node = await views[state.tab]();
     } catch (err) {
       node = msg(err.message, true);
@@ -382,8 +384,16 @@
       return el('div', {}, [
         banner('learning', 'Learning side: synthetic data only. Sealed-test cases and hidden reference replies are never shown; values are handles, digests, codes and counts.'),
         section('Conversions and gate reports', [conv.conversions.length ? table(
-          ['Conversion', 'Scope', 'Status', 'Complete', 'Cases', 'Families', 'Gates (codes: counts)', 'Budget', 'Converter'],
-          conv.conversions.map((c) => [c.conversion_id, c.scope, chip(c.status), c.complete, c.case_count, c.families, gateSummary(c.gates), c.budget ? c.budget.attempts_used + '/' + c.budget.attempt_budget : '—', c.converter]),
+          ['Conversion', 'Scope', 'Status', 'Complete', 'Cases', 'Families', 'Gates (codes: counts)', 'Budget', 'Converter', ''],
+          conv.conversions.map((c) => [
+            c.conversion_id, c.scope, chip(c.status), c.complete, c.case_count, c.families,
+            gateSummary(c.gates), c.budget ? c.budget.attempts_used + '/' + c.budget.attempt_budget : '—',
+            c.converter,
+            c.scope === 'sealed_test' ? chip('sealed', 'blocked') : el('button', {
+              type: 'button', className: 'ro-link', text: 'Cases',
+              onclick: () => { state.conversionId = c.conversion_id; render(); },
+            }),
+          ]),
         ) : none]),
         section('Approved snapshots', [snaps.snapshots.length ? table(
           ['Snapshot', 'Dataset', 'Source', 'Messages', 'Threads', 'Integrity', 'Sealed test', 'Learning eligible', 'Revoked', 'Approver', ''],
@@ -509,6 +519,56 @@
             el('div', { className: 'ro-pane' }, [
               el('h4', { className: 'ro-pane-title', text: 'Hidden reference (' + c.split + ' split)' }),
               el('pre', { className: 'ro-draft', text: c.reference_body || '—' }),
+            ]),
+          ]),
+        ]))),
+      ]);
+    },
+
+    async conversion(conversionId) {
+      const data = await getJson('/v1/learning/conversions/' + encodeURIComponent(conversionId));
+      const back = el('button', {
+        type: 'button', className: 'ro-link', text: '← Back to Learning',
+        onclick: () => { state.conversionId = null; state.tab = 'learning'; render(); },
+      });
+      if (!data.available) {
+        return el('div', {}, [
+          back,
+          el('h3', { className: 'ro-job-title', text: 'Conversion · ' + conversionId }),
+          msg('Conversion cases unavailable: ' + data.code + '.', true),
+        ]);
+      }
+      const renderThread = (messages) => messages && messages.length
+        ? el('ol', { className: 'ro-messages' }, messages.map((m) => el('li', { className: 'ro-message' }, [
+          el('p', { className: 'ro-meta', text: m.direction + ' · ' + when(m.sent_at) + ' UTC' }),
+          el('p', { className: 'ro-meta', text: 'From: ' + m.from + (m.to && m.to.length ? ' · To: ' + m.to.join(', ') : '') }),
+          el('p', { className: 'ro-subject', text: m.subject }),
+          el('pre', { className: 'ro-draft', text: m.body }),
+        ])))
+        : msg('Not available.');
+      return el('div', {}, [
+        back,
+        el('h3', { className: 'ro-job-title', text: 'Conversion · ' + conversionId }),
+        banner('learning', data.note),
+        dl([
+          ['Scope', data.scope], ['Status', chip(data.status)], ['Complete', data.complete],
+          ['Source dataset', data.source_dataset_id], ['Output dataset', data.output_dataset_id],
+          ['Gates', gateSummary(data.gates)],
+        ]),
+        section('Converted cases (' + data.cases.length + ')', data.cases.map((c, idx) => el('details', { className: 'ro-details ro-thread', open: idx < 3 }, [
+          el('summary', {
+            text: c.case_id + ' · ' + c.split + ' · ' + c.gate_outcome
+              + (c.gate_codes && c.gate_codes.length ? ' (' + c.gate_codes.join(', ') + ')' : ''),
+          }),
+          section('Abstract spec (enums)', [dl(Object.entries(c.spec || {}).map(([k, v]) => [k, v]))]),
+          el('div', { className: 'ro-side-by-side' }, [
+            el('div', { className: 'ro-pane' }, [
+              el('h4', { className: 'ro-pane-title', text: 'Generated fictional thread' }),
+              renderThread(c.fictional_thread),
+            ]),
+            el('div', { className: 'ro-pane' }, [
+              el('h4', { className: 'ro-pane-title', text: 'Real source thread (owner real import, read-only)' }),
+              c.source_thread ? renderThread(c.source_thread) : msg('Source thread not available.'),
             ]),
           ]),
         ]))),
