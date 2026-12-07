@@ -3,7 +3,7 @@
     {
       "id": "replyops",
       "name": "ReplyOps",
-      "description": "Read-only ReplyOps panel: imports, unsent production drafts with a revision timeline per job, and the synthetic learning side (conversions, replays, evaluations, program releases) for one account.",
+      "description": "ReplyOps panel, a client of the ReplyOps API: imports, unsent production drafts with a revision timeline per job, drafting runs with an allowlisted model (when the server enables the draft scope), and the synthetic learning side (conversions, replays, evaluations, program releases) for one account.",
       "scripts": [
         "replyops.js"
       ],

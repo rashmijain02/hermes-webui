@@ -1,13 +1,15 @@
 # ReplyOps extension
 
-A read-only panel over WebUI's chat for one ReplyOps account. It is Phase 5 of the
+A panel over WebUI's chat for one ReplyOps account. It is Phase 5 of the
 `prompt-evolution-lab` workshop in the `multi-lora` learning repository
-(`workshops/prompt-evolution-lab/`).
+(`workshops/prompt-evolution-lab/`), and one client of the ReplyOps API
+(`docs/prompt-evolution-lab/API.md` there).
 
 - **Data:** comes only through WebUI's fixed proxy path
-  `api/extensions/replyops/sidecar/v1/...` to the ReplyOps sidecar on
-  `http://127.0.0.1:8767` (`replyops-sidecar`, `replyops/sidecar.py` in that workshop).
-  WebUI adds the `token-v1` header; this script never sees the token.
+  `api/extensions/replyops/sidecar/v1/...` to the ReplyOps API server on
+  `http://127.0.0.1:8767` (`replyops serve`, `hermes replyops serve` or `replyops-sidecar`;
+  `replyops/api.py` in that workshop). WebUI adds the `token-v1` header; this script never
+  sees the token.
 - **Views:** overview; imports (metadata only); production drafting (jobs, review state,
   and per job a revision timeline with hashes, draft text, plan, citations, receipts,
   reviews and `STALE_REVISION`, correction metadata); learning, synthetic only
@@ -19,6 +21,10 @@ A read-only panel over WebUI's chat for one ReplyOps account. It is Phase 5 of t
   draft's cutoff) and is dropped when the panel closes.
 - **Not sent, human review:** every draft is labelled unsent. There are no approve, reject,
   revise or send buttons; those stay on the `replyops` CLI.
+- **Start a new run:** shown in Production drafting only when the server runs with
+  `--scope draft`. The browser picks a dataset, program, a model from the server's allowlist
+  and the first N threads or one thread; the server runs the same drafting code as
+  `replyops draft`. The browser never calls a model and never sees the model key.
 - **Storage:** only the last opened tab and the `open_on_load` setting. No ReplyOps data and
   no tokens are stored in the browser.
 
@@ -48,6 +54,10 @@ Use isolated state directories so your real Hermes home is untouched.
 3. Sign in, open **Settings → Extensions**, and grant sidecar proxy consent for `replyops`.
    WebUI then mints the token file the sidecar reads.
 4. Click **ReplyOps** (top right).
+
+The toggle and open panel opt out of the app titlebar's window-drag region so their
+full visible controls remain clickable in Electron hosts such as VS Code's Integrated
+Browser. After updating the stylesheet, reload the page to pick up the change.
 
 ## Files
 

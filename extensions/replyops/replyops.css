@@ -1,6 +1,7 @@
 /* ReplyOps. Every rule is scoped to extension-owned elements (#replyops-panel, .ro-*). */
 
 .ro-toggle {
+  -webkit-app-region: no-drag;
   position: fixed;
   top: 12px;
   right: 264px; /* after the Workbench (right: 16px) and Workshops (right: 140px) buttons */
@@ -20,6 +21,7 @@
 }
 
 .ro-root {
+  -webkit-app-region: no-drag;
   --ro-production: #8a3ffc;
   --ro-learning: #1e7d3a;
   /* Themes that define only --surface (e.g. the dark theme) must not fall back to light grey. */
@@ -48,6 +50,10 @@
 .ro-tab-learning { border-left: 4px solid var(--ro-learning); }
 
 .ro-body { flex: 1; overflow: auto; padding: 16px 20px; }
+.ro-guide { margin: 0 0 12px; padding: 8px 12px; border-radius: 8px; background: var(--ro-subtle); font-size: 0.95em; }
+.ro-flow { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.ro-flow-step { padding: 10px 12px; border: 1px solid var(--border, #e0e0e0); border-radius: 8px; }
+.ro-flow-title { margin: 0 0 4px; }
 .ro-footer { padding: 8px 20px; border-top: 1px solid var(--border, #e0e0e0); color: var(--muted, #666); font-size: 0.85em; }
 
 .ro-section { margin: 18px 0; }
@@ -81,6 +87,16 @@
 
 .ro-link { padding: 0; border: 0; background: none; color: var(--accent, #0b57d0); font: inherit; text-decoration: underline; cursor: pointer; }
 .ro-btn { padding: 5px 12px; border: 1px solid var(--accent, #0b57d0); border-radius: 6px; background: transparent; color: var(--accent, #0b57d0); font: inherit; cursor: pointer; }
+.ro-btn[disabled] { opacity: 0.6; cursor: default; }
+.ro-btn-primary { background: var(--accent, #0b57d0); color: var(--accent-contrast, #fff); }
+.ro-run-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 14px; margin: 8px 0; }
+.ro-field { display: flex; flex-direction: column; gap: 4px; }
+.ro-field[hidden] { display: none; }
+.ro-field-label { color: var(--muted, #555); font-size: 0.85em; }
+.ro-input { padding: 5px 8px; border: 1px solid var(--border, #d0d0d0); border-radius: 6px; background: var(--surface, #fff); color: inherit; font: inherit; }
+.ro-run-actions { margin: 6px 0; }
+.ro-run-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ro-run-line { margin: 4px 0; }
 .ro-job-title { margin: 8px 0; }
 
 .ro-timeline { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 2px solid var(--border, #d0d0d0); }

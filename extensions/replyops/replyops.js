@@ -1,16 +1,20 @@
 /*
  * ReplyOps (multi-lora workshop prompt-evolution-lab, Phase 5).
  *
- * A read-only panel over WebUI's chat for one ReplyOps account: imports, production drafting
- * (unsent drafts of the owner's own mail, with a revision timeline per job) and the learning
- * side (synthetic only). All data comes from the ReplyOps sidecar through WebUI's fixed,
- * same-origin proxy path, which injects the token-v1 secret. This script never sees or stores
- * that token, stores nothing but the last opened tab, and has no buttons that change
- * anything: drafting, review, correction and release commands stay on the replyops CLI.
+ * A panel over WebUI's chat for one ReplyOps account: imports, production drafting (unsent
+ * drafts of the owner's own mail, with a revision timeline per job) and the learning side
+ * (synthetic only). It is one client of the ReplyOps API (replyops.api), reached only through
+ * WebUI's fixed, same-origin proxy path, which injects the token-v1 secret. This script never
+ * sees or stores that token and stores nothing but the last opened tab.
  *
- * Source mail text is fetched only when the operator opens a draft's context view, kept in
- * memory, and dropped when the panel closes. Everything is built with DOM APIs and
- * textContent; no innerHTML.
+ * Its only action is "Start a new run" (API operation runs.start), offered only when the API
+ * server runs with the draft scope. The browser never calls a model: the ReplyOps server runs
+ * the same drafting code as `replyops draft`, with a server-side model allowlist. Reviews,
+ * approvals, corrections and releases stay on the replyops CLI. Nothing is ever sent.
+ *
+ * Source mail text is fetched only when the operator opens a draft's context view (or a thread
+ * list for a single-thread run), kept in memory, and dropped when the panel closes. Everything
+ * is built with DOM APIs and textContent; no innerHTML.
  */
 (() => {
   'use strict';
@@ -80,6 +84,27 @@
     return resp.json();
   }
 
+  // Status and parsed body, without throwing on an HTTP error (runs show the API's codes).
+  async function apiCall(path, method, body) {
+    let resp;
+    try {
+      resp = await fetch(SIDECAR + path, {
+        method: method || 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: body === undefined
+          ? { Accept: 'application/json' }
+          : { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (err) {
+      return { status: 0, body: { error: 'Network error while contacting WebUI.' } };
+    }
+    let parsed = null;
+    try { parsed = await resp.json(); } catch (err) { parsed = null; }
+    return { status: resp.status, body: parsed || {} };
+  }
+
   // ---- small renderers --------------------------------------------------------------------
   const short = (value, n) => (value ? String(value).slice(0, n || 12) : '—');
   const when = (value) => (value ? String(value).replace('T', ' ').slice(0, 16) : '—');
@@ -126,6 +151,72 @@
 
   const NOT_SENT = 'Not sent. Every draft here is an unsent draft for human review; nothing in ReplyOps sends mail. Review, revise and approve with the replyops CLI.';
 
+  // ---- plain-language guidance ------------------------------------------------------------
+  const TAB_GUIDE = {
+    overview: 'Start here: which account this is, what data it holds, and whether each item is on the production side (your real mail) or the learning side (synthetic data only).',
+    imports: 'Every file imported into this account, one row per import. Records counts individual messages; Messages opens the stored threads.',
+    drafting: 'One row per drafting job: the model read one inbound message (and the earlier messages of its thread) and wrote an unsent reply. Lists show a short preview only; Open shows the input next to the model output.',
+    triage: 'How often the model\'s predicted priority and queue (tag) match the dataset\'s own labels. Labels come only from the sidecar\'s --labels file and never reach the model prompt.',
+    learning: 'Where the drafting program is improved, on approved synthetic data only. Each section stays empty until synthetic data exists and has been approved by a second operator.',
+    audit: 'Who did what and when, without any message content.',
+  };
+
+  const CODE_HELP = {
+    REAL_INPUT_QUARANTINED: 'Real (default) input: kept in the private store. Production drafting may use it; learning may not until it is converted into approved synthetic data.',
+    REAL_CONVERSION_LOCKED: 'This account may not convert real input into synthetic data. Only accounts flagged as fictional demo accounts can, until per-operator credentials exist.',
+    LEARNING_CONSENT_REQUIRED: 'Optimization, evaluation and releases need "learning_consent": true in the pinned account config.',
+    APPROVAL_REQUIRED: 'Waiting for a second authorized operator to approve the exact records digest.',
+    SYNTHETIC_DECLARATION_REJECTED: 'The file was declared synthetic but failed validation (identifiers, secrets or copying from real imports).',
+    SEALED_TEST_RESTRICTED: 'Sealed-test data is reserved for independent evaluation and is never shown or drafted from.',
+    STALE_REVISION: 'The last approval names an older revision; the latest revision needs its own review.',
+    SOURCE_REVOKED: 'The source data was purged; drafts made from it were blanked.',
+    SOURCE_WITHDRAWN: 'The source data was withdrawn by its operator.',
+  };
+
+  const GLOSSARY = [
+    ['Real · production', 'The default class of imported mail. It may be used to draft your own replies, never as learning material.'],
+    ['Quarantined', 'Stored privately and blocked from every learning path (replay, optimization, evaluation).'],
+    ['Synthetic', 'Fictional data: converted from real input or declared and validated, then approved by a second operator.'],
+    ['Thread · message', 'A thread groups an inbound message with its replies. Inbound = received by an owned address; outbound = sent from one.'],
+    ['Cutoff', 'The point in time a draft is written from. Later messages, such as the historical answer, are hidden from the model.'],
+    ['Digest', 'A short fingerprint of the stored data. Any change to the data changes the digest, so approvals stay bound to exact content.'],
+    ['Triage', 'The model\'s predicted priority (low, medium, high) and queue (tag) for an inbound message.'],
+    ['Sealed test', 'Synthetic cases held back for independent evaluation; never shown here.'],
+    ['Shipped baseline', 'The drafting program as delivered, before any approved release.'],
+  ];
+
+  const DIRECTION_LABEL = {
+    inbound: 'Inbound (received)',
+    outbound: 'Outbound (sent from an owned address)',
+    unknown: 'Direction unknown',
+  };
+
+  function guide(tab) {
+    return TAB_GUIDE[tab] ? el('p', { className: 'ro-guide', text: TAB_GUIDE[tab] }) : null;
+  }
+
+  function codeChips(codes) {
+    if (!codes || !codes.length) return '—';
+    return el('span', {}, codes.map((c) => {
+      const node = chip(c, 'blocked');
+      node.textContent = c;
+      if (CODE_HELP[c]) node.setAttribute('title', CODE_HELP[c]);
+      return node;
+    }));
+  }
+
+  function codeLegend(codeLists) {
+    const seen = [...new Set(codeLists.flat().filter((c) => CODE_HELP[c]))];
+    if (!seen.length) return null;
+    return section('What these codes mean', [dl(seen.map((c) => [c, CODE_HELP[c]]))]);
+  }
+
+  function sumCounts(obj, prefix) {
+    return Object.entries(obj || {})
+      .filter(([k]) => !prefix || k.startsWith(prefix))
+      .reduce((n, [, v]) => n + (Number(v) || 0), 0);
+  }
+
   // ---- shell ------------------------------------------------------------------------------
   const tabBar = el('div', { className: 'ro-tabs', role: 'tablist', 'aria-label': 'ReplyOps sections' });
   const body = el('div', { className: 'ro-body', role: 'tabpanel', 'aria-live': 'polite' });
@@ -154,6 +245,7 @@
     toggle.setAttribute('aria-expanded', String(open));
     if (open) render();
     else {
+      stopPolling();
       state.job = null;
       state.messagesTarget = null;
       state.replayId = null;
@@ -180,11 +272,190 @@
       else if (state.messagesTarget) node = await views.messages(state.messagesTarget);
       else if (state.replayId) node = await views.replay(state.replayId);
       else if (state.conversionId) node = await views.conversion(state.conversionId);
-      else node = await views[state.tab]();
+      else node = el('div', {}, [guide(state.tab), await views[state.tab]()]);
     } catch (err) {
       node = msg(err.message, true);
     }
     if (mine === generation) body.replaceChildren(node);
+  }
+
+  // ---- drafting runs (API operations runs.*) -----------------------------------------------
+  const RUN_TERMINAL = ['completed', 'failed', 'cancelled'];
+  const RUN_ERROR_HELP = {
+    MODEL_NOT_ALLOWED: 'that model is not on this server\'s allowlist.',
+    RUN_IN_PROGRESS: 'another run is still in progress; wait for it or cancel it.',
+    INVALID_LIMIT: 'the number of threads is outside the allowed range.',
+    INVALID_THREAD: 'choose a thread.',
+    LM_NOT_CONFIGURED: 'the server cannot use that model: LITELLM_MASTER_KEY is not set in its environment, or the proxy address is invalid.',
+    LM_CALL_FAILED: 'the model call failed (proxy down, timeout or HTTP error).',
+    INVALID_PROGRAM_OUTPUT: 'the model did not return the strict output the program requires; no draft was saved.',
+    DSPY_UNAVAILABLE: 'the server environment lacks DSPy; serve from the prompt-evolution-lab environment.',
+    SCOPE_NOT_ENABLED: 'drafting runs are off on this server.',
+  };
+  const runText = (code) => code + (RUN_ERROR_HELP[code] ? ': ' + RUN_ERROR_HELP[code] : '');
+  let pollTimer = null;
+  function stopPolling() {
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+
+  function selectBox(pairs, selected) {
+    const box = el('select', { className: 'ro-input' });
+    pairs.forEach(([value, label]) => {
+      const option = el('option', { value, text: label });
+      if (value === selected) option.selected = true;
+      box.appendChild(option);
+    });
+    return box;
+  }
+
+  const fieldRow = (label, control) => el('label', { className: 'ro-field' }, [
+    el('span', { className: 'ro-field-label', text: label }), control,
+  ]);
+
+  function runLine(run) {
+    const c = run.counts || {};
+    const failed = Object.entries(c.failed || {}).map(([k, n]) => k + ' ×' + n).join(', ');
+    const kind = run.status === 'completed' ? 'ok' : (run.status === 'failed' || failed) ? 'warn' : '';
+    return el('p', { className: 'ro-run-line' }, [
+      chip(run.status, kind),
+      el('span', {
+        text: ' ' + run.lm + ' · ' + run.program + ' · ' + (c.done || 0) + '/' + (c.total == null ? '?' : c.total)
+          + ' thread(s) · ' + (c.new_jobs || 0) + ' new job(s)'
+          + (failed ? ' · failed: ' + failed : '')
+          + (run.error ? ' · ' + runText(run.error) : ''),
+      }),
+    ]);
+  }
+
+  // Poll one run; when a run we saw active finishes, re-render so its new jobs appear.
+  function pollRun(runId, statusNode) {
+    stopPolling();
+    let sawActive = false;
+    const tick = async () => {
+      pollTimer = null;
+      if (root.hidden || state.tab !== 'drafting' || state.job) return;
+      const r = await apiCall('/v1/runs/' + encodeURIComponent(runId));
+      if (r.status !== 200) {
+        statusNode.replaceChildren(msg('Run status unavailable: ' + (r.body.error || ('HTTP ' + r.status)), true));
+        return;
+      }
+      const run = r.body.run;
+      const active = !RUN_TERMINAL.includes(run.status);
+      const cancel = active ? el('button', {
+        type: 'button', className: 'ro-btn', text: run.cancel_requested ? 'Cancelling…' : 'Cancel run',
+        disabled: run.cancel_requested,
+        onclick: async () => { await apiCall('/v1/runs/' + encodeURIComponent(runId) + '/cancel', 'POST'); },
+      }) : null;
+      statusNode.replaceChildren(runLine(run), cancel || el('span'));
+      if (active) {
+        sawActive = true;
+        pollTimer = setTimeout(tick, 2000);
+      } else if (sawActive) {
+        render();
+      }
+    };
+    tick();
+  }
+
+  async function runPanel() {
+    const title = 'Start a new run';
+    const how = 'Your browser never calls a model. WebUI forwards this request to the ReplyOps API '
+      + '(replyops serve / hermes replyops serve), which runs the same drafting code as `replyops draft` '
+      + 'with a server-side model allowlist. New drafts are unsent and wait for review in the CLI.';
+    const [opt, recent] = await Promise.all([apiCall('/v1/runs/options'), apiCall('/v1/runs')]);
+    if (opt.status === 403 && opt.body.error === 'SCOPE_NOT_ENABLED') {
+      return section(title, [msg('Drafting runs are off: this ReplyOps server runs with the read scope only. '
+        + 'Restart it with --scope draft and the models to allow, for example: '
+        + 'uv run replyops --profile <profile> serve --scope draft --model litellm/claude-haiku-5.5 '
+        + '(or start the workspace with --replyops-draft-model).')], how);
+    }
+    if (opt.status !== 200) {
+      return section(title, [msg('Run options unavailable: ' + (opt.body.error || ('HTTP ' + opt.status)), true)], how);
+    }
+    const o = opt.body;
+    if (!o.datasets.length) return section(title, [msg('No dataset this operator may draft from.')], how);
+    const datasetBox = selectBox(o.datasets.map((d) => [d.dataset_id,
+      d.dataset_id + ' · ' + (d.mode === 'production' ? 'production · real' : 'synthetic') + ' · ' + d.record_count + ' records']));
+    const programBox = selectBox(o.programs.map((p) => [p, p]), o.default_program);
+    const modelBox = selectBox(o.models.map((m) => [m.id,
+      m.id + (m.network ? ' · hosted model via the local LiteLLM proxy' : ' · offline, placeholder text')]));
+    const scopeBox = selectBox([['batch', 'First N threads'], ['thread', 'One thread']], 'batch');
+    const limitInput = el('input', {
+      type: 'number', className: 'ro-input', min: '1', max: String(o.max_limit),
+      value: String(Math.min(20, o.max_limit)),
+    });
+    const threadBox = selectBox([['', 'Choose scope "One thread" to load threads']]);
+    const limitRow = fieldRow('Threads (1–' + o.max_limit + ')', limitInput);
+    const threadRow = fieldRow('Thread', threadBox);
+    threadRow.hidden = true;
+    const keyWarning = el('p', { className: 'ro-msg ro-msg-error' });
+    const statusNode = el('div', { className: 'ro-run-status', 'aria-live': 'polite' });
+
+    const updateKeyWarning = () => {
+      const model = o.models.find((m) => m.id === modelBox.value);
+      keyWarning.textContent = model && model.network && !o.key_configured
+        ? 'This server has no LITELLM_MASTER_KEY in its environment; a run with a hosted model will fail with LM_NOT_CONFIGURED.'
+        : '';
+    };
+    const loadThreads = async () => {
+      threadBox.replaceChildren(el('option', { value: '', text: 'Loading threads…' }));
+      try {
+        const data = await getJson('/v1/imports/' + encodeURIComponent(datasetBox.value) + '/messages');
+        const threads = data.available ? data.threads : [];
+        threadBox.replaceChildren(...(threads.length ? threads.map((t) => el('option', {
+          value: t.thread_id, text: (t.subject || '(no subject)') + ' · ' + when(t.started_at),
+        })) : [el('option', { value: '', text: data.available ? 'No threads' : 'Unavailable: ' + data.code })]));
+      } catch (err) {
+        threadBox.replaceChildren(el('option', { value: '', text: err.message }));
+      }
+    };
+    const updateScope = () => {
+      const single = scopeBox.value === 'thread';
+      limitRow.hidden = single;
+      threadRow.hidden = !single;
+      if (single) loadThreads();
+    };
+    scopeBox.addEventListener('change', updateScope);
+    datasetBox.addEventListener('change', () => { if (scopeBox.value === 'thread') loadThreads(); });
+    modelBox.addEventListener('change', updateKeyWarning);
+    updateKeyWarning();
+
+    const startBtn = el('button', { type: 'button', className: 'ro-btn ro-btn-primary', text: 'Start run' });
+    startBtn.addEventListener('click', async () => {
+      const body = { dataset_id: datasetBox.value, program: programBox.value, lm: modelBox.value, scope: scopeBox.value };
+      if (body.scope === 'batch') body.limit = Number(limitInput.value);
+      else body.thread_id = threadBox.value;
+      startBtn.disabled = true;
+      const r = await apiCall('/v1/runs', 'POST', body);
+      startBtn.disabled = false;
+      if (r.status === 202) {
+        state.runId = r.body.run.run_id;
+        pollRun(state.runId, statusNode);
+      } else {
+        statusNode.replaceChildren(msg('Run refused: ' + runText(r.body.error || ('HTTP ' + r.status)), true));
+      }
+    });
+    if (state.runId) pollRun(state.runId, statusNode);
+
+    const runs = recent.status === 200 ? recent.body.runs : [];
+    return section(title, [
+      el('div', { className: 'ro-run-form' }, [
+        fieldRow('Dataset', datasetBox), fieldRow('Program', programBox), fieldRow('Model', modelBox),
+        fieldRow('Scope', scopeBox), limitRow, threadRow,
+      ]),
+      keyWarning,
+      el('div', { className: 'ro-run-actions' }, [startBtn]),
+      statusNode,
+      runs.length ? el('details', { className: 'ro-details' }, [
+        el('summary', { text: 'Recent runs (' + runs.length + ')' }),
+        table(['Run', 'Status', 'Model', 'Program', 'Scope', 'Done', 'New jobs', 'Failed', 'Started (UTC)'],
+          runs.map((x) => [x.run_id, chip(x.status, x.status === 'completed' ? 'ok' : x.status === 'failed' ? 'warn' : ''),
+            x.lm, x.program, x.scope === 'batch' ? 'first ' + x.limit : 'one thread',
+            (x.counts.done || 0) + '/' + (x.counts.total == null ? '?' : x.counts.total), x.counts.new_jobs,
+            Object.entries(x.counts.failed || {}).map(([k, n]) => k + ' ×' + n).join(', ') || '—', when(x.started_at)])),
+      ]) : null,
+    ], how);
   }
 
   // ---- views ------------------------------------------------------------------------------
@@ -196,8 +467,43 @@
       const counts = (obj) => Object.keys(obj).length
         ? el('ul', { className: 'ro-counts' }, Object.entries(obj).map(([k, v]) => el('li', { text: k.replace('/', ' · ').replace(/_/g, ' ') + ': ' + v })))
         : el('span', { text: 'none' });
+      const realImports = sumCounts(data.counts.imports, 'real/');
+      const syntheticImports = sumCounts(data.counts.imports, 'synthetic/');
+      const productionJobs = sumCounts(data.counts.jobs, 'production/');
+      const learningStarted = data.counts.conversions > 0 || data.counts.snapshots > 0;
+      const learningBlockers = [];
+      if (!learningStarted) {
+        if (realImports && !a.fictional_demo) learningBlockers.push('Real imports here cannot be converted into synthetic data: this is not a fictional demo account (REAL_CONVERSION_LOCKED).');
+        if (!syntheticImports) learningBlockers.push('No synthetic data has been imported or approved yet.');
+      }
+      if (!a.learning_consent) learningBlockers.push('Learning consent is off, so optimization, evaluation and releases are refused (LEARNING_CONSENT_REQUIRED).');
+      const flowStep = (title, value, note) => el('li', { className: 'ro-flow-step' }, [
+        el('p', { className: 'ro-flow-title' }, [el('strong', { text: title }), el('span', { text: ' · ' }), chip(value, '')]),
+        el('p', { className: 'ro-note', text: note }),
+      ]);
+      const howToRead = section('How to read this data', [
+        el('ol', { className: 'ro-flow' }, [
+          flowStep('1. Import', realImports + ' real · ' + syntheticImports + ' synthetic',
+            'Imported mail is real unless explicitly declared synthetic. Real imports are quarantined: they feed production drafting only (Imports tab).'),
+          flowStep('2. Production drafts', productionJobs + ' job(s)',
+            'For each inbound message the model writes an unsent reply from the thread up to that message. Nothing is sent; review happens in the CLI (Production drafting tab).'),
+          flowStep('3. Measure', 'triage eval',
+            'Predicted priority and queue are compared with the dataset\'s own labels, which the model never sees (Triage eval tab).'),
+          flowStep('4. Learn', learningStarted ? 'in progress' : 'not started',
+            'Improving the drafting program uses approved synthetic data only, never the real mail above (Learning tab).'),
+        ]),
+        learningBlockers.length ? el('div', {}, [
+          el('p', { className: 'ro-note', text: 'Why the learning side is empty or limited:' }),
+          el('ul', { className: 'ro-counts' }, learningBlockers.map((t) => el('li', { text: t }))),
+        ]) : null,
+        el('details', { className: 'ro-details' }, [
+          el('summary', { text: 'Glossary' }),
+          dl(GLOSSARY),
+        ]),
+      ]);
       return el('div', {}, [
         banner('notsent', NOT_SENT),
+        howToRead,
         data.registry.demo_home ? banner('demo', 'Demo home (replyops demo): fictional data; simulated approvals are never trusted outside the demo.') : null,
         section('Account', [dl([
           ['Account', a.account_id], ['Hermes profile', a.hermes_profile],
@@ -235,9 +541,17 @@
             i.dataset_id,
             chip(i.input_class === 'real' ? 'real · production' : 'synthetic', i.input_class === 'real' ? 'production' : 'learning'),
             i.class_source, chip(i.stage), i.record_count, i.duplicate_count, short(i.records_digest),
-            i.blocking_codes, i.snapshot ? short(i.snapshot.snapshot_id, 20) + ' (' + i.snapshot.integrity + ')' : '—',
+            codeChips(i.blocking_codes), i.snapshot ? short(i.snapshot.snapshot_id, 20) + ' (' + i.snapshot.integrity + ')' : '—',
             when(i.imported_at),
           ])),
+        section('Reading the columns', [dl([
+          ['Class', 'real · production (default) or synthetic. Only the importing operator can declare a file synthetic, and a second operator must approve it.'],
+          ['Stage', 'quarantined (real, learning-blocked), pending approval, approved, withdrawn.'],
+          ['Records', 'Individual messages, not threads. A helpdesk ticket gives two: the customer email and the agent answer.'],
+          ['Duplicates', 'Records skipped because the same message was already stored.'],
+          ['Records digest', 'Fingerprint of the stored records; approvals and drafts are bound to it.'],
+        ])]),
+        codeLegend(items.map((i) => i.blocking_codes || [])),
       ]);
     },
 
@@ -270,10 +584,11 @@
           ['Threads', data.thread_count],
           ['Messages', data.message_count],
         ]),
+        el('p', { className: 'ro-note', text: 'Inbound messages were received by this account (for example a customer\'s email). Outbound messages were sent from an owned address; in an imported dataset they are the historical replies. When drafting, the model sees a thread only up to the inbound message it answers, so a later outbound reply never reaches its prompt.' }),
         el('div', { className: 'ro-threads' }, data.threads.map((t, idx) => el('details', { className: 'ro-details ro-thread', open: idx < 3 }, [
           el('summary', { text: (t.subject || '(no subject)') + ' · ' + t.message_count + ' msg(s) · ' + when(t.started_at) + ' UTC' }),
           el('ol', { className: 'ro-messages' }, t.messages.map((m) => el('li', { className: 'ro-message' }, [
-            el('p', { className: 'ro-meta', text: m.direction + ' · ' + when(m.sent_at) + ' UTC · ' + m.message_id }),
+            el('p', { className: 'ro-meta', text: (DIRECTION_LABEL[m.direction] || m.direction) + ' · ' + when(m.sent_at) + ' UTC · ' + m.message_id }),
             el('p', { className: 'ro-meta', text: 'From: ' + m.from + (m.to && m.to.length ? ' · To: ' + m.to.join(', ') : '') + (m.cc && m.cc.length ? ' · Cc: ' + m.cc.join(', ') : '') }),
             el('p', { className: 'ro-subject', text: m.subject }),
             el('pre', { className: 'ro-draft', text: m.body }),
@@ -283,10 +598,10 @@
     },
 
     async drafting() {
-      const data = await getJson('/v1/jobs');
+      const [data, runSection] = await Promise.all([getJson('/v1/jobs'), runPanel()]);
       const jobs = data.jobs;
       const corrections = (await getJson('/v1/corrections')).corrections;
-      const list = jobs.length ? table(['', 'Subject', 'Preview', 'Triage', 'Review state', 'From', 'Mode', 'Rev', 'Integrity', 'Updated (UTC)', 'Job'],
+      const list = jobs.length ? table(['', 'Subject', 'Preview', 'Triage', 'Review state', 'Model', 'From', 'Mode', 'Rev', 'Integrity', 'Updated (UTC)', 'Job'],
         jobs.map((j) => {
           const tp = j.target_preview || null;
           const triageCell = j.triage
@@ -298,6 +613,7 @@
             tp ? el('span', { className: 'ro-preview', text: tp.body_preview }) : '—',
             triageCell,
             chip(j.approval_state, stateKind(j.approval_state)),
+            j.lm || '—',
             tp ? tp.from : '—',
             chip(j.mode === 'production' ? 'production · real' : 'synthetic', j.mode === 'production' ? 'production' : 'learning'),
             j.revisions,
@@ -308,7 +624,16 @@
         })) : msg('No drafting jobs yet. Draft with: uv run replyops --profile <profile> draft <dataset> --thread <thread>');
       return el('div', {}, [
         banner('notsent', NOT_SENT),
+        runSection,
         list,
+        jobs.length ? section('Reading the columns', [dl([
+          ['Subject · Preview', 'The inbound message the model answered (a short preview; draft text is shown only inside a job).'],
+          ['Triage', 'The model\'s predicted priority and queue, when the job used the triage_reply program.'],
+          ['Review state', 'AWAITING_REVIEW until an operator approves or rejects the exact latest revision with the CLI.'],
+          ['Model', 'The model that wrote the latest revision (litellm/… is a hosted model behind the local LiteLLM proxy; fake is offline).'],
+          ['Mode', 'production · real: drafted from your own imported mail; never learning material.'],
+          ['Rev · Integrity', 'Number of draft revisions, and whether the source data still matches its digest.'],
+        ])]) : null,
         section('Corrections (metadata only)', [corrections.length ? table(
           ['Correction', 'Job', 'Draft hash', 'Reason', 'Class', 'Stage', 'Operator', 'Blocking codes'],
           corrections.map((c) => [c.correction_id, c.job_id, short(c.draft_hash), c.reason_code, c.input_class, chip(c.stage), c.operator, c.blocking_codes]),
@@ -455,9 +780,14 @@
           ['Matched in --labels', t.labeled_jobs],
           ['Priority accuracy', pct(t.priority_accuracy)],
           ['Tag accuracy', pct(t.tag_accuracy)],
-        ])]),
+        ])], 'Accuracy = jobs whose prediction equals the dataset label, divided by jobs that have a label. Dataset labels can be noisy, so a mismatch is not always a model error: open a job to judge.'
+          + (t.by_model && t.by_model.length > 1 ? ' These totals pool every model; compare models below.' : '')),
+        t.by_model && t.by_model.length ? section('Accuracy by model', [table(
+          ['Model', 'Jobs', 'Labeled', 'Priority accuracy', 'Tag accuracy'],
+          t.by_model.map((m) => [m.lm || '—', m.jobs, m.labeled_jobs, pct(m.priority_accuracy), pct(m.tag_accuracy)]),
+        )], 'Each model is scored only on its own jobs. Runs with a different model create separate jobs for the same tickets.') : null,
         t.priority_confusion.length ? el('div', { className: 'ro-split' }, [
-          section('Priority confusion (gold → predicted)', [table(
+          section('Priority confusion (gold → predicted)', [el('p', { className: 'ro-note', text: 'Each row counts jobs with one dataset label (gold) and one model prediction. Mismatch rows show where the model systematically disagrees.' }), table(
             ['Gold', 'Predicted', 'Count', 'Match'],
             t.priority_confusion.map((c) => [c.gold, c.predicted, c.count, chip(c.correct ? 'correct' : 'mismatch', c.correct ? 'ok' : 'warn')]),
           )]),
@@ -467,10 +797,11 @@
           )]),
         ]) : null,
         section('Per-job predictions', [t.rows.length ? table(
-          ['', 'Subject', 'Pred priority', 'Gold priority', 'Priority', 'Pred tag', 'Gold tag', 'Tag', 'Job'],
+          ['', 'Subject', 'Model', 'Pred priority', 'Gold priority', 'Priority', 'Pred tag', 'Gold tag', 'Tag', 'Job'],
           t.rows.map((r) => [
             el('button', { type: 'button', className: 'ro-link', text: 'Open', onclick: () => { state.job = r.job_id; render(); } }),
             r.subject || '—',
+            r.lm || '—',
             r.predicted_priority, r.gold_priority || '—',
             r.priority_correct === null ? '—' : chip(r.priority_correct ? 'ok' : 'wrong', r.priority_correct ? 'ok' : 'warn'),
             r.predicted_tag, r.gold_tag || '—',
