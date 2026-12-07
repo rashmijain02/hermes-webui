@@ -121,6 +121,12 @@
     return el('span', { className: 'ro-chip' + (kind ? ' ro-chip-' + kind : ' ro-chip-' + safe), text: String(text).replace(/_/g, ' ') });
   }
 
+  // All tags of a draft (reply contract), or the single tag of an older draft.
+  function tagChips(triage) {
+    const tags = triage && triage.tags && triage.tags.length ? triage.tags : [triage && triage.tag];
+    return tags.map((t) => chip(t || '—'));
+  }
+
   function table(headers, rows) {
     return el('div', { className: 'ro-table-wrap' }, [el('table', { className: 'ro-table' }, [
       el('thead', {}, [el('tr', {}, headers.map((h) => el('th', { scope: 'col', text: h })))]),
@@ -605,7 +611,7 @@
         jobs.map((j) => {
           const tp = j.target_preview || null;
           const triageCell = j.triage
-            ? el('span', {}, [chip(j.triage.priority || '—'), chip(j.triage.tag || '—')])
+            ? el('span', {}, [chip(j.triage.priority || '—'), ...tagChips(j.triage)])
             : '—';
           return [
             el('button', { type: 'button', className: 'ro-link', text: 'Open', onclick: () => { state.job = j.job_id; render(); } }),
@@ -655,7 +661,7 @@
         el('h4', { className: 'ro-pane-title', text: 'Model output' + (latest ? ' (revision ' + latest.revision + ')' : '') }),
         data.triage ? el('div', { className: 'ro-triage-bar' }, [
           el('span', { className: 'ro-meta', text: 'Priority: ' }), chip(data.triage.priority || '—'),
-          el('span', { className: 'ro-meta', text: ' Tag: ' }), chip(data.triage.tag || '—'),
+          el('span', { className: 'ro-meta', text: ' Tags: ' }), ...tagChips(data.triage),
           chip('not sent', 'blocked'),
         ]) : el('div', { className: 'ro-triage-bar' }, [chip('not sent', 'blocked')]),
         latestWriter.subject ? el('p', { className: 'ro-subject', text: latestWriter.subject }) : null,
@@ -797,14 +803,14 @@
           )]),
         ]) : null,
         section('Per-job predictions', [t.rows.length ? table(
-          ['', 'Subject', 'Model', 'Pred priority', 'Gold priority', 'Priority', 'Pred tag', 'Gold tag', 'Tag', 'Job'],
+          ['', 'Subject', 'Model', 'Pred priority', 'Gold priority', 'Priority', 'Pred tags', 'Gold tag', 'Tag match', 'Job'],
           t.rows.map((r) => [
             el('button', { type: 'button', className: 'ro-link', text: 'Open', onclick: () => { state.job = r.job_id; render(); } }),
             r.subject || '—',
             r.lm || '—',
             r.predicted_priority, r.gold_priority || '—',
             r.priority_correct === null ? '—' : chip(r.priority_correct ? 'ok' : 'wrong', r.priority_correct ? 'ok' : 'warn'),
-            r.predicted_tag, r.gold_tag || '—',
+            (r.predicted_tags || [r.predicted_tag]).join(', '), r.gold_tag || '—',
             r.tag_correct === null ? '—' : chip(r.tag_correct ? 'ok' : 'wrong', r.tag_correct ? 'ok' : 'warn'),
             r.job_id,
           ]),
