@@ -7,8 +7,9 @@
  * WebUI's fixed, same-origin proxy path, which injects the token-v1 secret. This script never
  * sees or stores that token and stores nothing but the last opened tab.
  *
- * Its only action is "Start a new run" (API operation runs.start), offered only when the API
- * server runs with the draft scope. The browser never calls a model: the ReplyOps server runs
+ * Its actions: "Start a new run" (API operation runs.start), offered only when the API server
+ * runs with the draft scope, and creating, editing and deleting prompt variants (variants.*),
+ * offered only with the prompts scope. The browser never calls a model: the ReplyOps server runs
  * the same drafting code as `replyops draft`, with a server-side model allowlist. Reviews,
  * approvals, corrections and releases stay on the replyops CLI. Nothing is ever sent.
  *
@@ -44,7 +45,9 @@
     { id: 'overview', title: 'Overview' },
     { id: 'imports', title: 'Imports' },
     { id: 'drafting', title: 'Production drafting' },
+    { id: 'programs', title: 'Programs & prompts' },
     { id: 'triage', title: 'Triage eval' },
+    { id: 'evals', title: 'Eval definitions' },
     { id: 'learning', title: 'Learning (synthetic)' },
     { id: 'audit', title: 'Audit' },
   ];
@@ -162,7 +165,9 @@
     overview: 'Start here: which account this is, what data it holds, and whether each item is on the production side (your real mail) or the learning side (synthetic data only).',
     imports: 'Every file imported into this account, one row per import. Records counts individual messages; Messages opens the stored threads.',
     drafting: 'One row per drafting job: the model read one inbound message (and the earlier messages of its thread) and wrote an unsent reply. Lists show a short preview only; Open shows the input next to the model output.',
+    programs: 'The prompts each drafting program sends. The baseline is the shipped skill files (read-only). Variants are your edited copies, stored per account with every revision kept; pick one in "Start a new run" and compare it in Triage eval.',
     triage: 'How often the model\'s predicted priority and queue (tag) match the dataset\'s own labels. Labels come only from the sidecar\'s --labels file and never reach the model prompt.',
+    evals: 'Write your own evaluation criteria without code: label checks, reply-quality rubric weights, phrases a reply must or must not contain, and plain-language questions for an AI judge. Save a version, approve it, then run it over existing drafts. Results are advisory and never change a draft or a release; the AI judge only ever reads synthetic drafts.',
     learning: 'Where the drafting program is improved, on approved synthetic data only. Each section stays empty until synthetic data exists and has been approved by a second operator.',
     audit: 'Who did what and when, without any message content.',
   };
@@ -226,7 +231,7 @@
   // ---- shell ------------------------------------------------------------------------------
   const tabBar = el('div', { className: 'ro-tabs', role: 'tablist', 'aria-label': 'ReplyOps sections' });
   const body = el('div', { className: 'ro-body', role: 'tabpanel', 'aria-live': 'polite' });
-  const subtitle = el('p', { className: 'ro-subtitle', text: 'Read-only' });
+  const subtitle = el('p', { className: 'ro-subtitle', text: 'Mail is never sent' });
   const refreshBtn = el('button', { type: 'button', className: 'ro-icon-btn', 'aria-label': 'Refresh', title: 'Refresh', text: '↻' });
   const closeBtn = el('button', { type: 'button', className: 'ro-icon-btn', 'aria-label': 'Close ReplyOps', title: 'Close (Esc)', text: '×' });
   const root = el('section', { id: ROOT_ID, className: 'ro-root', 'aria-label': 'ReplyOps', hidden: true }, [
@@ -236,14 +241,14 @@
     ]),
     tabBar,
     body,
-    el('footer', { className: 'ro-footer', text: 'Read-only view. ' + NOT_SENT }),
+    el('footer', { className: 'ro-footer', text: 'Mail data is read-only here; runs, prompt variants and eval definitions appear only when the ReplyOps server enables them. ' + NOT_SENT }),
   ]);
   const toggle = el('button', {
     type: 'button', id: 'replyops-toggle', className: 'ro-toggle',
     'aria-controls': ROOT_ID, 'aria-expanded': 'false', text: 'ReplyOps',
   });
 
-  const state = { tab: (storage && storage.get('lastTab')) || 'overview', job: null, messagesTarget: null, replayId: null, conversionId: null };
+  const state = { tab: (storage && storage.get('lastTab')) || 'overview', job: null, messagesTarget: null, replayId: null, conversionId: null, variant: null, preset: null, evalDef: null, evalRun: null, evalPreset: null };
   let generation = 0; // ignores responses for a view the user already left
 
   function setOpen(open) {
@@ -256,6 +261,9 @@
       state.messagesTarget = null;
       state.replayId = null;
       state.conversionId = null;
+      state.variant = null;
+      state.evalDef = null;
+      state.evalRun = null;
       body.replaceChildren(); // drop any source text from the DOM
     }
   }
@@ -264,7 +272,7 @@
     tabBar.replaceChildren(...TABS.map((t) => el('button', {
       type: 'button', role: 'tab', className: 'ro-tab' + (t.id === 'learning' ? ' ro-tab-learning' : t.id === 'drafting' ? ' ro-tab-production' : ''),
       'aria-selected': String(state.tab === t.id), text: t.title,
-      onclick: () => { state.tab = t.id; state.job = null; state.messagesTarget = null; state.replayId = null; state.conversionId = null; if (storage) storage.set('lastTab', t.id); render(); },
+      onclick: () => { state.tab = t.id; state.job = null; state.messagesTarget = null; state.replayId = null; state.conversionId = null; state.variant = null; state.evalDef = null; state.evalRun = null; if (storage) storage.set('lastTab', t.id); render(); },
     })));
   }
 
@@ -278,6 +286,9 @@
       else if (state.messagesTarget) node = await views.messages(state.messagesTarget);
       else if (state.replayId) node = await views.replay(state.replayId);
       else if (state.conversionId) node = await views.conversion(state.conversionId);
+      else if (state.variant) node = await views.variant(state.variant);
+      else if (state.evalDef) node = await views.evalDefinition(state.evalDef);
+      else if (state.evalRun) node = await views.evalRun(state.evalRun);
       else node = el('div', {}, [guide(state.tab), await views[state.tab]()]);
     } catch (err) {
       node = msg(err.message, true);
@@ -297,6 +308,9 @@
     INVALID_PROGRAM_OUTPUT: 'the model did not return the strict output the program requires; no draft was saved.',
     DSPY_UNAVAILABLE: 'the server environment lacks DSPy; serve from the prompt-evolution-lab environment.',
     SCOPE_NOT_ENABLED: 'drafting runs are off on this server.',
+    VARIANT_NOT_FOUND: 'that prompt variant does not exist (any more); reload the form.',
+    VARIANT_DELETED: 'that prompt variant was deleted; pick another one or the baseline.',
+    VARIANT_REVISION_CHANGED: 'the stored variant file no longer matches its digest; drafting with it is refused.',
   };
   const runText = (code) => code + (RUN_ERROR_HELP[code] ? ': ' + RUN_ERROR_HELP[code] : '');
   let pollTimer = null;
@@ -313,6 +327,37 @@
       box.appendChild(option);
     });
     return box;
+  }
+
+  // A select with a type-to-filter box above it. The select keeps a valid value: when the
+  // current choice is filtered out, the first match is chosen and a change event fires.
+  function filterableSelect(pairs, selected, placeholder) {
+    const box = selectBox(pairs, selected);
+    const count = el('span', { className: 'ro-filter-count' });
+    const input = el('input', {
+      type: 'search', className: 'ro-input ro-filter', placeholder, 'aria-label': placeholder,
+    });
+    const apply = () => {
+      const terms = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+      const keep = pairs.filter(([value, label]) => {
+        const hay = (value + ' ' + label).toLowerCase();
+        return terms.every((t) => hay.includes(t));
+      });
+      const before = box.value;
+      box.replaceChildren(...(keep.length ? keep.map(([value, label]) => {
+        const option = el('option', { value, text: label });
+        if (value === before) option.selected = true;
+        return option;
+      }) : [el('option', { value: '', text: 'No match' })]));
+      box.disabled = !keep.length;
+      count.textContent = terms.length ? keep.length + ' of ' + pairs.length : '';
+      if (box.value !== before) box.dispatchEvent(new Event('change'));
+    };
+    input.addEventListener('input', apply);
+    const wrap = el('div', { className: 'ro-filter-wrap' }, [
+      el('div', { className: 'ro-filter-row' }, [input, count]), box,
+    ]);
+    return { wrap, box };
   }
 
   const fieldRow = (label, control) => el('label', { className: 'ro-field' }, [
@@ -364,12 +409,109 @@
     tick();
   }
 
+  // ---- evaluation runs (API operations evals.*) ---------------------------------------------
+  const refusalText = (r) => (r.body.error || ('HTTP ' + r.status)) + (r.body.detail ? ': ' + r.body.detail : '');
+  const pctText = (v) => (v === null || v === undefined ? '—' : (v * 100).toFixed(1) + '%');
+
+  function evalRunForm(opt, definitions) {
+    const runnable = definitions.filter((d) => d.approved_revision);
+    const preset = state.evalPreset;
+    state.evalPreset = null;
+    const defBox = selectBox(runnable.map((d) => [d.name, d.name + ' (approved revision ' + d.approved_revision + ')']),
+      runnable.some((d) => d.name === preset) ? preset : 'default');
+    const any = [['', 'any']];
+    const dataset = selectBox([...any, ...opt.datasets.map((x) => [x.dataset_id, x.dataset_id + ' · ' + x.input_class + ' · ' + x.stage])], '');
+    const program = selectBox([...any, ...opt.programs.map((p) => [p, p])], '');
+    const model = filterableSelect([...any, ...opt.lms.map((m) => [m, m])], '', 'Filter drafting models');
+    const variant = selectBox([...any, ...opt.variants.map((v) => [v, v])], '');
+    const judge = filterableSelect([['', 'no AI judge'], ...opt.judge_models.map((m) => [m, m])], '', 'Filter judge models');
+    const limit = el('input', { type: 'number', min: '1', max: '200', value: '50', className: 'ro-input ro-input-narrow', 'aria-label': 'Most drafts' });
+    const status = el('div', { className: 'ro-run-status', 'aria-live': 'polite' });
+    const start = el('button', { type: 'button', className: 'ro-btn ro-btn-primary', text: 'Run evaluation', disabled: !runnable.length });
+    start.addEventListener('click', async () => {
+      const request = { definition: defBox.value, limit: parseInt(limit.value, 10) || 50 };
+      if (dataset.value) request.dataset_id = dataset.value;
+      if (program.value) request.program = program.value;
+      if (model.box.value) request.lm = model.box.value;
+      if (variant.value) request.variant = variant.value;
+      if (judge.box.value) request.judge_lm = judge.box.value;
+      start.disabled = true;
+      const r = await apiCall('/v1/evals/runs', 'POST', request);
+      start.disabled = false;
+      if (r.status === 202) { state.evalRun = r.body.run.run_id; render(); } else status.replaceChildren(msg('Not started: ' + refusalText(r), true));
+    });
+    return section('Run an evaluation', [
+      runnable.length ? null : msg('Approve a definition first: only approved revisions can run.'),
+      el('div', { className: 'ro-run-form' }, [
+        fieldRow('Definition', defBox), fieldRow('Dataset', dataset), fieldRow('Program', program),
+        fieldRow('Drafting model', model.wrap), fieldRow('Prompt variant', variant),
+        fieldRow('AI judge model (synthetic drafts only)', judge.wrap), fieldRow('Most drafts', limit),
+      ]),
+      el('div', { className: 'ro-run-actions' }, [start]), status,
+    ], 'Scores the latest revision of existing drafts; nothing is drafted, changed or sent. The judge model is called by the ReplyOps server, never by your browser, and only for drafts of approved synthetic data.');
+  }
+
+  // ---- programs and prompt variants (API operations programs.* and variants.*) -------------
+  function programSection(p, variants, writable) {
+    const files = table(['Kind', 'Name', 'Version', 'Description', 'File'], [
+      ...p.skills.map((s) => [s.component + ' skill', s.name, s.version, s.description, s.file]),
+      ...p.references.map((r) => ['reference', r.name, '—', '—', r.file]),
+    ]);
+    const bodies = el('div', {}, [msg('Loading…')]);
+    const reader = el('details', { className: 'ro-details' }, [el('summary', { text: 'Read the shipped prompt files' }), bodies]);
+    reader.addEventListener('toggle', async () => {
+      if (!reader.open || bodies.dataset.loaded) return;
+      bodies.dataset.loaded = '1';
+      try {
+        const full = (await getJson('/v1/programs/' + encodeURIComponent(p.name))).program;
+        bodies.replaceChildren(...[...full.skills, ...full.references].map((f) => el('div', {}, [
+          el('h4', { text: f.file }), el('pre', { className: 'ro-draft ro-prompt', text: f.body }),
+        ])));
+      } catch (err) {
+        bodies.replaceChildren(msg(err.message, true));
+      }
+    });
+    const variantTable = variants.length ? table(['', 'Variant', 'Revision', 'Changed files', 'Description', 'Updated (UTC)', 'By'],
+      variants.map((v) => [
+        el('button', { type: 'button', className: 'ro-link', text: 'Open', onclick: () => { state.variant = { program: p.name, name: v.name }; render(); } }),
+        v.name, v.revision, v.changed_files.length ? v.changed_files : 'none', v.description || '—', when(v.updated_at), v.updated_by,
+      ])) : msg('No variants yet.' + (writable ? ' Create one below: it starts as a copy you can edit.' : ''));
+    let form = null;
+    if (writable) {
+      const name = el('input', { type: 'text', className: 'ro-input', placeholder: 'e.g. strict-priority', maxlength: '40', 'aria-label': 'Variant name' });
+      const description = el('input', { type: 'text', className: 'ro-input', maxlength: '200', placeholder: 'What this variant tries', 'aria-label': 'Description' });
+      const from = selectBox([['baseline', 'the shipped baseline'], ...variants.map((v) => [v.name, 'variant ' + v.name + ' (rev ' + v.revision + ')'])], 'baseline');
+      const status = el('div', { className: 'ro-run-status', 'aria-live': 'polite' });
+      const create = el('button', { type: 'button', className: 'ro-btn ro-btn-primary', text: 'Create variant' });
+      create.addEventListener('click', async () => {
+        create.disabled = true;
+        const r = await apiCall('/v1/programs/' + encodeURIComponent(p.name) + '/variants', 'POST',
+          { name: name.value.trim(), description: description.value, from: from.value });
+        create.disabled = false;
+        if (r.status === 201) { state.variant = { program: p.name, name: r.body.variant.name }; render(); } else {
+          status.replaceChildren(msg('Not created: ' + (r.body.error || ('HTTP ' + r.status)) + (r.body.detail ? ': ' + r.body.detail : ''), true));
+        }
+      });
+      form = el('div', {}, [
+        el('h4', { text: 'New variant' }),
+        el('div', { className: 'ro-run-form' }, [fieldRow('Name', name), fieldRow('Description', description), fieldRow('Copy from', from)]),
+        el('div', { className: 'ro-run-actions' }, [create]), status,
+      ]);
+    }
+    return section('Program ' + p.name, [
+      dl([['Program ID', p.program_id], ['Prompt digest (shipped files)', short(p.prompt_digest, 16)], ['Config', p.config],
+        ['A baseline run uses', p.baseline_runs], ['Active release', p.active_release || 'none (shipped baseline)']]),
+      files, reader,
+      el('h4', { text: 'Variants (' + variants.length + ')' }), variantTable, form,
+    ], p.note);
+  }
+
   async function runPanel() {
     const title = 'Start a new run';
     const how = 'Your browser never calls a model. WebUI forwards this request to the ReplyOps API '
       + '(replyops serve / hermes replyops serve), which runs the same drafting code as `replyops draft` '
       + 'with a server-side model allowlist. New drafts are unsent and wait for review in the CLI.';
-    const [opt, recent] = await Promise.all([apiCall('/v1/runs/options'), apiCall('/v1/runs')]);
+    const [opt, recent, progs] = await Promise.all([apiCall('/v1/runs/options'), apiCall('/v1/runs'), apiCall('/v1/programs')]);
     if (opt.status === 403 && opt.body.error === 'SCOPE_NOT_ENABLED') {
       return section(title, [msg('Drafting runs are off: this ReplyOps server runs with the read scope only. '
         + 'Restart it with --scope draft and the models to allow, for example: '
@@ -381,11 +523,52 @@
     }
     const o = opt.body;
     if (!o.datasets.length) return section(title, [msg('No dataset this operator may draft from.')], how);
-    const datasetBox = selectBox(o.datasets.map((d) => [d.dataset_id,
-      d.dataset_id + ' · ' + (d.mode === 'production' ? 'production · real' : 'synthetic') + ' · ' + d.record_count + ' records']));
+    const datasetPick = filterableSelect(o.datasets.map((d) => [d.dataset_id,
+      d.dataset_id + ' · ' + (d.mode === 'production' ? 'production · real' : 'synthetic') + ' · ' + d.record_count + ' records']),
+    undefined, 'Filter datasets');
+    const datasetBox = datasetPick.box;
     const programBox = selectBox(o.programs.map((p) => [p, p]), o.default_program);
-    const modelBox = selectBox(o.models.map((m) => [m.id,
-      m.id + (m.network ? ' · hosted model via the local LiteLLM proxy' : ' · offline, placeholder text')]));
+    const programInfo = {};
+    ((progs.status === 200 && progs.body.programs) || []).forEach((p) => { programInfo[p.name] = p; });
+    const variantBox = el('select', { className: 'ro-input' });
+    const promptNote = el('p', { className: 'ro-note' });
+    const updatePromptNote = () => {
+      const program = programBox.value;
+      const info = programInfo[program];
+      const variant = ((o.variants || {})[program] || []).find((v) => v.name === variantBox.value);
+      const skills = info ? info.skills.map((s) => s.name + '@' + s.version).join(', ') : 'its shipped skill files';
+      const text = variant
+        ? 'Prompt: variant "' + variant.name + '" revision ' + variant.revision + ' of ' + program + '. Changed from the shipped files: '
+          + (variant.changed_files.length ? variant.changed_files.join(', ') : 'none (same text)') + '; every other file as shipped.'
+          + (program === 'plan_write' ? ' A variant runs its own skills, never the active release.' : '')
+        : 'Prompt: the shipped baseline of ' + program + ': ' + skills + '.'
+          + (info && info.active_release ? ' The active release ' + info.active_release + ' replaces the skill instructions.' : '');
+      promptNote.replaceChildren(el('span', { text: text + ' ' }), el('button', {
+        type: 'button', className: 'ro-link', text: 'View prompt files',
+        onclick: () => {
+          state.tab = 'programs';
+          state.variant = variant ? { program, name: variant.name } : null;
+          if (storage) storage.set('lastTab', 'programs');
+          render();
+        },
+      }));
+    };
+    const fillVariants = () => {
+      const list = (o.variants || {})[programBox.value] || [];
+      variantBox.replaceChildren(el('option', { value: '', text: 'baseline (shipped prompt files)' }),
+        ...list.map((v) => el('option', { value: v.name, text: v.name + ' · rev ' + v.revision + (v.description ? ' · ' + v.description : '') })));
+      updatePromptNote();
+    };
+    if (state.preset && o.programs.includes(state.preset.program)) programBox.value = state.preset.program;
+    fillVariants();
+    if (state.preset && state.preset.variant) { variantBox.value = state.preset.variant; updatePromptNote(); }
+    state.preset = null;
+    programBox.addEventListener('change', fillVariants);
+    variantBox.addEventListener('change', updatePromptNote);
+    const modelPick = filterableSelect(o.models.map((m) => [m.id,
+      m.id + (m.network ? ' · hosted model via the local LiteLLM proxy' : ' · offline, placeholder text')]),
+    undefined, 'Filter models, e.g. sonnet or gpt-5');
+    const modelBox = modelPick.box;
     const scopeBox = selectBox([['batch', 'First N threads'], ['thread', 'One thread']], 'batch');
     const limitInput = el('input', {
       type: 'number', className: 'ro-input', min: '1', max: String(o.max_limit),
@@ -396,6 +579,12 @@
     const threadRow = fieldRow('Thread', threadBox);
     threadRow.hidden = true;
     const keyWarning = el('p', { className: 'ro-msg ro-msg-error' });
+    const modelNote = el('p', {
+      className: o.proxy_error ? 'ro-msg ro-msg-error' : 'ro-note',
+      text: o.proxy_error
+        ? 'Could not list the LiteLLM proxy\'s models (' + o.proxy_error + '); showing the server allowlist only.'
+        : o.models.length + ' model(s) from the ' + (o.models_source || 'server allowlist') + '.',
+    });
     const statusNode = el('div', { className: 'ro-run-status', 'aria-live': 'polite' });
 
     const updateKeyWarning = () => {
@@ -429,7 +618,12 @@
 
     const startBtn = el('button', { type: 'button', className: 'ro-btn ro-btn-primary', text: 'Start run' });
     startBtn.addEventListener('click', async () => {
+      if (!datasetBox.value || !modelBox.value) {
+        statusNode.replaceChildren(msg('Choose a dataset and a model: the filter matches nothing.', true));
+        return;
+      }
       const body = { dataset_id: datasetBox.value, program: programBox.value, lm: modelBox.value, scope: scopeBox.value };
+      if (variantBox.value) body.variant = variantBox.value;
       if (body.scope === 'batch') body.limit = Number(limitInput.value);
       else body.thread_id = threadBox.value;
       startBtn.disabled = true;
@@ -447,17 +641,20 @@
     const runs = recent.status === 200 ? recent.body.runs : [];
     return section(title, [
       el('div', { className: 'ro-run-form' }, [
-        fieldRow('Dataset', datasetBox), fieldRow('Program', programBox), fieldRow('Model', modelBox),
+        fieldRow('Dataset', datasetPick.wrap), fieldRow('Program', programBox), fieldRow('Prompt variant', variantBox),
+        fieldRow('Model', modelPick.wrap),
         fieldRow('Scope', scopeBox), limitRow, threadRow,
       ]),
+      promptNote,
+      modelNote,
       keyWarning,
       el('div', { className: 'ro-run-actions' }, [startBtn]),
       statusNode,
       runs.length ? el('details', { className: 'ro-details' }, [
         el('summary', { text: 'Recent runs (' + runs.length + ')' }),
-        table(['Run', 'Status', 'Model', 'Program', 'Scope', 'Done', 'New jobs', 'Failed', 'Started (UTC)'],
+        table(['Run', 'Status', 'Model', 'Program', 'Variant', 'Scope', 'Done', 'New jobs', 'Failed', 'Started (UTC)'],
           runs.map((x) => [x.run_id, chip(x.status, x.status === 'completed' ? 'ok' : x.status === 'failed' ? 'warn' : ''),
-            x.lm, x.program, x.scope === 'batch' ? 'first ' + x.limit : 'one thread',
+            x.lm, x.program, x.variant || 'baseline', x.scope === 'batch' ? 'first ' + x.limit : 'one thread',
             (x.counts.done || 0) + '/' + (x.counts.total == null ? '?' : x.counts.total), x.counts.new_jobs,
             Object.entries(x.counts.failed || {}).map(([k, n]) => k + ' ×' + n).join(', ') || '—', when(x.started_at)])),
       ]) : null,
@@ -619,7 +816,7 @@
             tp ? el('span', { className: 'ro-preview', text: tp.body_preview }) : '—',
             triageCell,
             chip(j.approval_state, stateKind(j.approval_state)),
-            j.lm || '—',
+            (j.lm || '—') + (j.prompt_variant && j.prompt_variant !== 'baseline' ? ' · prompt ' + j.prompt_variant : ''),
             tp ? tp.from : '—',
             chip(j.mode === 'production' ? 'production · real' : 'synthetic', j.mode === 'production' ? 'production' : 'learning'),
             j.revisions,
@@ -636,7 +833,7 @@
           ['Subject · Preview', 'The inbound message the model answered (a short preview; draft text is shown only inside a job).'],
           ['Triage', 'The model\'s predicted priority and queue, when the job used the triage_reply program.'],
           ['Review state', 'AWAITING_REVIEW until an operator approves or rejects the exact latest revision with the CLI.'],
-          ['Model', 'The model that wrote the latest revision (litellm/… is a hosted model behind the local LiteLLM proxy; fake is offline).'],
+          ['Model', 'The model that wrote the latest revision (litellm/… is a hosted model behind the local LiteLLM proxy; fake is offline), plus the prompt variant when it was not the shipped baseline.'],
           ['Mode', 'production · real: drafted from your own imported mail; never learning material.'],
           ['Rev · Integrity', 'Number of draft revisions, and whether the source data still matches its digest.'],
         ])]) : null,
@@ -776,6 +973,364 @@
       ]);
     },
 
+    async programs() {
+      const [list, described] = await Promise.all([getJson('/v1/programs'), apiCall('/v1/api')]);
+      const writable = described.status === 200 && (described.body.scopes_enabled || []).includes('prompts');
+      const variantLists = await Promise.all(list.programs.map((p) => getJson('/v1/programs/' + encodeURIComponent(p.name) + '/variants')));
+      return el('div', {}, [
+        writable ? null : banner('info', 'View only: this ReplyOps server runs without the prompts scope. Restart it with --scope prompts '
+          + '(or start the workspace with --replyops-prompt-variants) to create, edit and delete variants.'),
+        ...list.programs.map((p, i) => programSection(p, variantLists[i].variants, writable)),
+      ]);
+    },
+
+    async variant(target) {
+      const base = '/v1/programs/' + encodeURIComponent(target.program) + '/variants/' + encodeURIComponent(target.name);
+      const [got, described] = await Promise.all([
+        apiCall(target.revision ? base + '/revisions/' + target.revision : base), apiCall('/v1/api')]);
+      const back = el('button', { type: 'button', className: 'ro-btn', text: '← Programs & prompts', onclick: () => { state.variant = null; render(); } });
+      if (got.status !== 200) {
+        return el('div', {}, [back, msg('Variant unavailable: ' + (got.body.error || ('HTTP ' + got.status)) + (got.body.detail ? ' — ' + got.body.detail : ''), true)]);
+      }
+      const v = got.body.variant;
+      const current = v.shown_revision === v.revision && !v.deleted_at;
+      const writable = current && described.status === 200 && (described.body.scopes_enabled || []).includes('prompts');
+      const status = el('div', { className: 'ro-run-status', 'aria-live': 'polite' });
+      const editors = [];
+      const files = [...v.prompts.skills.map((s) => [s.file.replace(/^prompts\//, ''), s.component + ' skill · ' + s.name + '@' + s.version]),
+        ...v.prompts.references.map((r) => [r.file.replace(/^prompts\//, ''), 'reference · ' + r.name])];
+      const fileNodes = files.map(([path, label]) => {
+        const changed = v.changed_files.includes(path);
+        const text = v.files[path];
+        let control;
+        if (writable) {
+          control = el('textarea', { className: 'ro-input ro-textarea', spellcheck: 'false', 'aria-label': path });
+          control.value = text;
+          editors.push([path, control, text]);
+        } else {
+          control = el('pre', { className: 'ro-draft ro-prompt', text });
+        }
+        return el('details', { className: 'ro-details', open: changed || undefined }, [
+          el('summary', {}, [el('span', { text: path + ' (' + label + ') ' }), changed ? chip('changed', 'warn') : chip('as shipped', 'ok')]),
+          control,
+        ]);
+      });
+      const description = el('input', { type: 'text', className: 'ro-input', maxlength: '200', value: v.description || '', 'aria-label': 'Description' });
+      const refusal = (r) => (r.body.error || ('HTTP ' + r.status)) + (r.body.detail ? ': ' + r.body.detail : '');
+      const save = el('button', { type: 'button', className: 'ro-btn ro-btn-primary', text: 'Save as revision ' + (v.revision + 1) });
+      save.addEventListener('click', async () => {
+        const changedFiles = {};
+        editors.forEach(([path, control, original]) => { if (control.value !== original) changedFiles[path] = control.value; });
+        const request = { base_revision: v.revision, files: changedFiles };
+        if (description.value !== (v.description || '')) request.description = description.value;
+        save.disabled = true;
+        const r = await apiCall(base, 'PUT', request);
+        save.disabled = false;
+        if (r.status === 200) { state.variant = { program: target.program, name: target.name }; render(); } else status.replaceChildren(msg('Not saved: ' + refusal(r), true));
+      });
+      const remove = el('button', { type: 'button', className: 'ro-btn', text: 'Delete variant' });
+      remove.addEventListener('click', async () => {
+        if (!window.confirm('Delete prompt variant "' + v.name + '"? Its revisions stay stored for the drafts that used them, and the name cannot be reused.')) return;
+        const r = await apiCall(base, 'DELETE');
+        if (r.status === 200) { state.variant = null; render(); } else status.replaceChildren(msg('Not deleted: ' + refusal(r), true));
+      });
+      const useInRun = el('button', {
+        type: 'button', className: 'ro-btn', text: 'Use in a run',
+        onclick: () => { state.variant = null; state.preset = { program: v.program, variant: v.name }; state.tab = 'drafting'; if (storage) storage.set('lastTab', 'drafting'); render(); },
+      });
+      return el('div', {}, [
+        back,
+        section('Prompt variant ' + v.name + ' · ' + v.program, [
+          v.deleted_at ? banner('info', 'Deleted ' + when(v.deleted_at) + '. Its revisions stay stored for the drafts that used them; it cannot run.') : null,
+          dl([['Program', v.program], ['Description', v.description || '—'], ['Current revision', v.revision], ['Showing revision', v.shown_revision],
+            ['Revision digest', short(v.digest, 16)], ['Prompt digest', short(v.prompts.prompt_digest, 16)],
+            ['Changed from the shipped files', v.changed_files.length ? v.changed_files : 'none (same text as shipped)'],
+            ['Created', when(v.created_at) + ' by ' + v.created_by]]),
+        ], 'A variant replaces prompt text only. The reply contract, output checks, cutoff, quarantine and human review stay the same, and dataset labels never reach a prompt.'),
+        section('Revisions', [table(['', 'Revision', 'Digest', 'Created (UTC)', 'By', 'Based on', 'Changed files'],
+          v.history.slice().reverse().map((h) => [
+            h.revision === v.shown_revision ? chip('shown', 'ok') : el('button', { type: 'button', className: 'ro-link', text: 'View', onclick: () => { state.variant = { program: target.program, name: target.name, revision: h.revision }; render(); } }),
+            h.revision, short(h.digest, 16), when(h.created_at), h.created_by,
+            h.based_on ? h.based_on.name + (h.based_on.revision ? '@' + h.based_on.revision : '') : '—', h.changed_files,
+          ]))], 'Revisions are immutable: saving creates the next one, so every draft keeps pointing at the exact text it ran with.'),
+        section(writable ? 'Edit prompt files' : 'Prompt files (revision ' + v.shown_revision + ')', [
+          ...fileNodes,
+          writable ? fieldRow('Description', description) : null,
+          writable ? el('div', { className: 'ro-run-actions' }, [save, useInRun, remove]) : (current ? el('div', { className: 'ro-run-actions' }, [useInRun]) : null),
+          status,
+        ], writable ? 'Edits are validated like the shipped files (frontmatter, field contract, placeholders) before they are stored.' : null),
+      ]);
+    },
+
+    // ---- evaluation definitions and runs (API operations evals.*) ------------------------
+    async evals() {
+      const [opt, defs, runs] = await Promise.all([
+        getJson('/v1/evals/options'), getJson('/v1/evals/definitions'), getJson('/v1/evals/runs')]);
+      const writable = opt.evals_scope;
+      const list = defs.definitions;
+      const defTable = table(['', 'Name', 'Latest revision', 'Approved revision', 'Description', 'Updated (UTC)', 'By'],
+        list.map((d) => [
+          el('button', { type: 'button', className: 'ro-link', text: 'Open', onclick: () => { state.evalDef = { name: d.name }; render(); } }),
+          d.builtin ? el('span', {}, [el('span', { text: d.name + ' ' }), chip('built in', 'ok')]) : d.name,
+          el('span', {}, [el('span', { text: d.revision + ' ' }), chip(d.current_approved ? 'approved' : 'draft', d.current_approved ? 'ok' : 'warn')]),
+          d.approved_revision || 'none yet', d.description || '—', when(d.updated_at), d.updated_by,
+        ]));
+      let createForm = null;
+      if (writable) {
+        const name = el('input', { type: 'text', className: 'ro-input', placeholder: 'e.g. helpdesk-tone', maxlength: '40', 'aria-label': 'Definition name' });
+        const description = el('input', { type: 'text', className: 'ro-input', maxlength: '200', placeholder: 'What this evaluation checks', 'aria-label': 'Description' });
+        const from = selectBox(list.map((d) => [d.name, d.builtin ? 'the built-in default' : d.name]), 'default');
+        const status = el('div', { className: 'ro-run-status', 'aria-live': 'polite' });
+        const create = el('button', { type: 'button', className: 'ro-btn ro-btn-primary', text: 'Create definition' });
+        create.addEventListener('click', async () => {
+          create.disabled = true;
+          const r = await apiCall('/v1/evals/definitions', 'POST', { name: name.value.trim(), description: description.value, from: from.value });
+          create.disabled = false;
+          if (r.status === 201) { state.evalDef = { name: r.body.definition.name }; render(); } else status.replaceChildren(msg('Not created: ' + refusalText(r), true));
+        });
+        createForm = el('div', {}, [
+          el('h4', { text: 'New definition' }),
+          el('div', { className: 'ro-run-form' }, [fieldRow('Name', name), fieldRow('Description', description), fieldRow('Start from a copy of', from)]),
+          el('div', { className: 'ro-run-actions' }, [create]), status,
+        ]);
+      }
+      return el('div', {}, [
+        writable ? null : banner('info', 'View only: this ReplyOps server runs without the evals scope. Restart it with --scope evals '
+          + '(or start the workspace with --replyops-evals) to create, approve and run evaluation definitions.'),
+        section('Definitions', [defTable, createForm],
+          'A definition is a versioned list of checks. Every save creates a new revision that must be approved (you may approve your own) before a run can use it. "default" reproduces the Triage eval and the frozen reply rubric.'),
+        writable ? evalRunForm(opt, list) : null,
+        section('Evaluation runs', [runs.runs.length ? table(
+          ['', 'Started (UTC)', 'Definition', 'Status', 'Jobs', 'Priority acc.', 'Tag acc.', 'Rubric mean', 'Judged', 'By'],
+          runs.runs.map((r) => {
+            const s = r.summary || {};
+            return [
+              el('button', { type: 'button', className: 'ro-link', text: 'Open', onclick: () => { state.evalRun = r.run_id; render(); } }),
+              when(r.created_at), r.definition.name + '@' + r.definition.revision,
+              chip(r.status, r.status === 'completed' ? 'ok' : r.status === 'failed' ? 'warn' : ''),
+              s.jobs, pctText(s.priority_accuracy), pctText(s.tag_accuracy), s.rubric_mean == null ? '—' : s.rubric_mean, s.judged_jobs, r.operator || '—',
+            ];
+          }),
+        ) : msg('No evaluation runs yet.')], 'Advisory results over existing drafts. They never approve, send or change a draft, and the learning release gate keeps its own frozen rubric.'),
+      ]);
+    },
+
+    async evalDefinition(target) {
+      const base = '/v1/evals/definitions/' + encodeURIComponent(target.name);
+      const [got, opt] = await Promise.all([
+        apiCall(target.revision ? base + '/revisions/' + target.revision : base), getJson('/v1/evals/options')]);
+      const back = el('button', { type: 'button', className: 'ro-btn', text: '← Eval definitions', onclick: () => { state.evalDef = null; render(); } });
+      if (got.status !== 200) return el('div', {}, [back, msg('Definition unavailable: ' + refusalText(got), true)]);
+      const d = got.body.definition;
+      const current = d.shown_revision === d.revision && !d.deleted_at;
+      const writable = opt.evals_scope && current && !d.builtin;
+      const def = d.definition;
+      const status = el('div', { className: 'ro-run-status', 'aria-live': 'polite' });
+      const ro = !writable;
+
+      const check = (checked, label, help) => {
+        const box = el('input', { type: 'checkbox', disabled: ro });
+        box.checked = !!checked;
+        return [box, el('label', { className: 'ro-check' }, [box, el('span', { text: ' ' + label }), help ? el('span', { className: 'ro-note', text: ' — ' + help }) : null])];
+      };
+      // labels
+      const [pri, priRow] = check(def.labels.priority, 'Compare the predicted priority with the dataset label');
+      const [tags, tagsRow] = check(def.labels.tags, 'Compare the predicted tags with the dataset queue', 'correct when the dataset queue is among the tags');
+      // rubric
+      const [rubricOn, rubricRow] = check(def.rubric.enabled, 'Score reply quality with the rubric', 'synthetic drafts with a converted case only');
+      const total = el('span', { className: 'ro-note' });
+      const weightInputs = opt.dimensions.map((dim) => {
+        const input = el('input', { type: 'number', min: '0', max: '100', step: '1', className: 'ro-input ro-input-narrow', disabled: ro, 'aria-label': dim });
+        input.value = String(def.rubric.weights[dim]);
+        return [dim, input];
+      });
+      const updateTotal = () => {
+        const sum = weightInputs.reduce((n, [, i]) => n + (parseInt(i.value, 10) || 0), 0);
+        total.textContent = 'Total: ' + sum + '%' + (sum === 100 ? '' : ' (must be 100 when the rubric is on)');
+      };
+      weightInputs.forEach(([, i]) => i.addEventListener('input', updateTotal));
+      updateTotal();
+      const DIM_HELP = { grounding: 'facts in the reply appear in the email', task_completion: 'does what the case expects', style_fit: 'greeting and closing match the tone', clarity: 'length close to the reference reply' };
+      const claimBoxes = opt.claims.map((c) => {
+        const [box, row] = check(def.rubric.ignored_claims.includes(c.code), c.code, c.description);
+        return [c.code, box, row];
+      });
+      // text checks
+      const checksWrap = el('div', { className: 'ro-stack' });
+      const checkRows = [];
+      const addCheck = (c) => {
+        const name = el('input', { type: 'text', className: 'ro-input', maxlength: '60', placeholder: 'Check name', disabled: ro, 'aria-label': 'Check name' });
+        name.value = c.name || '';
+        const rule = selectBox(opt.text_rules.map((r) => [r.rule, r.label]), c.rule || 'excludes_all');
+        rule.disabled = ro;
+        const phrases = el('textarea', { className: 'ro-input ro-textarea ro-textarea-short', placeholder: 'One phrase per line', disabled: ro, 'aria-label': 'Phrases' });
+        phrases.value = (c.phrases || []).join('\n');
+        const [matchCase, matchRow] = check(c.match_case, 'Match upper/lower case exactly');
+        const entry = { name, rule, phrases, matchCase };
+        const remove = ro ? null : el('button', { type: 'button', className: 'ro-btn', text: 'Remove', onclick: () => { checkRows.splice(checkRows.indexOf(entry), 1); node.remove(); } });
+        const node = el('div', { className: 'ro-card' }, [fieldRow('Name', name), fieldRow('Rule', rule), fieldRow('Phrases', phrases), matchRow, remove]);
+        checkRows.push(entry);
+        checksWrap.appendChild(node);
+      };
+      def.text_checks.forEach(addCheck);
+      // judge
+      const judgeWrap = el('div', { className: 'ro-stack' });
+      const judgeRows = [];
+      const addQuestion = (q) => {
+        const name = el('input', { type: 'text', className: 'ro-input', maxlength: '60', placeholder: 'Short name, e.g. Polite', disabled: ro, 'aria-label': 'Question name' });
+        name.value = q.name || '';
+        const question = el('textarea', { className: 'ro-input ro-textarea ro-textarea-short', maxlength: String(opt.limits.question_chars), placeholder: 'A yes/no question about the reply, e.g. Does the reply avoid promising a fix date?', disabled: ro, 'aria-label': 'Question' });
+        question.value = q.question || '';
+        const entry = { name, question };
+        const remove = ro ? null : el('button', { type: 'button', className: 'ro-btn', text: 'Remove', onclick: () => { judgeRows.splice(judgeRows.indexOf(entry), 1); node.remove(); } });
+        const node = el('div', { className: 'ro-card' }, [fieldRow('Name', name), fieldRow('Question', question), remove]);
+        judgeRows.push(entry);
+        judgeWrap.appendChild(node);
+      };
+      def.judge.criteria.forEach(addQuestion);
+      const description = el('input', { type: 'text', className: 'ro-input', maxlength: '200', value: d.description || '', disabled: ro, 'aria-label': 'Description' });
+
+      const collect = () => ({
+        labels: { priority: pri.checked, tags: tags.checked },
+        rubric: {
+          enabled: rubricOn.checked,
+          weights: Object.fromEntries(weightInputs.map(([dim, i]) => [dim, parseInt(i.value, 10) || 0])),
+          ignored_claims: claimBoxes.filter(([, box]) => box.checked).map(([code]) => code),
+        },
+        text_checks: checkRows.map((c) => ({
+          name: c.name.value.trim(), rule: c.rule.value,
+          phrases: c.phrases.value.split('\n').map((p) => p.trim()).filter(Boolean),
+          match_case: c.matchCase.checked,
+        })),
+        judge: { criteria: judgeRows.map((q) => ({ name: q.name.value.trim(), question: q.question.value.trim() })) },
+      });
+      const actions = [];
+      if (writable) {
+        const save = el('button', { type: 'button', className: 'ro-btn ro-btn-primary', text: 'Save as revision ' + (d.revision + 1) });
+        save.addEventListener('click', async () => {
+          const request = { base_revision: d.revision, definition: collect() };
+          if (description.value !== (d.description || '')) request.description = description.value;
+          save.disabled = true;
+          const r = await apiCall(base, 'PUT', request);
+          save.disabled = false;
+          if (r.status === 200) { state.evalDef = { name: d.name }; render(); } else status.replaceChildren(msg('Not saved: ' + refusalText(r), true));
+        });
+        const remove = el('button', { type: 'button', className: 'ro-btn', text: 'Delete definition' });
+        remove.addEventListener('click', async () => {
+          if (!window.confirm('Delete evaluation definition "' + d.name + '"? Its revisions and run reports stay stored, and the name cannot be reused.')) return;
+          const r = await apiCall(base, 'DELETE');
+          if (r.status === 200) { state.evalDef = null; render(); } else status.replaceChildren(msg('Not deleted: ' + refusalText(r), true));
+        });
+        actions.push(save, remove);
+      }
+      if (opt.evals_scope && !d.builtin && !d.deleted_at && !d.shown_approved) {
+        const approve = el('button', { type: 'button', className: 'ro-btn', text: 'Approve revision ' + d.shown_revision });
+        approve.addEventListener('click', async () => {
+          if (!window.confirm('Approve revision ' + d.shown_revision + ' of "' + d.name + '" for evaluation runs? Approving your own revision is allowed and recorded as self-approved.')) return;
+          const r = await apiCall(base + '/revisions/' + d.shown_revision + '/approve', 'POST');
+          if (r.status === 200) render(); else status.replaceChildren(msg('Not approved: ' + refusalText(r), true));
+        });
+        actions.push(approve);
+      }
+      if (opt.evals_scope && !d.deleted_at && d.approved_revision) {
+        actions.push(el('button', {
+          type: 'button', className: 'ro-btn', text: 'Run it',
+          onclick: () => { state.evalDef = null; state.evalPreset = d.name; render(); },
+        }));
+      }
+      return el('div', {}, [
+        back,
+        section('Evaluation definition ' + d.name, [
+          d.builtin ? banner('info', 'Built in and read-only. Create a definition that starts from a copy of it to change anything.') : null,
+          d.deleted_at ? banner('info', 'Deleted ' + when(d.deleted_at) + '. Its revisions and run reports stay stored.') : null,
+          !current && !d.deleted_at ? banner('info', 'You are viewing an older revision. Open the latest revision to edit.') : null,
+          dl([['Showing revision', d.shown_revision + (d.shown_approved ? ' (approved)' : ' (not approved yet)')],
+            ['Latest revision', d.revision], ['Latest approved revision', d.approved_revision || 'none yet'],
+            ['Revision digest', short(d.digest, 16)], ['Created', when(d.created_at) + ' by ' + d.created_by]]),
+          fieldRow('Description', description),
+        ]),
+        section('1. Label checks', [priRow, tagsRow],
+          'Labels come from the dataset (the server\'s --labels file for real mail, the case spec for synthetic data). They are compared after drafting and never reach a prompt.'),
+        section('2. Reply-quality rubric', [
+          rubricRow,
+          el('div', { className: 'ro-run-form' }, weightInputs.map(([dim, input]) => fieldRow(dim.replace('_', ' ') + ' (%) — ' + DIM_HELP[dim], input))),
+          total,
+          el('h4', { text: 'Claims to ignore' }),
+          el('p', { className: 'ro-note', text: 'A reply that makes a prohibited claim scores 0. Tick a claim to stop counting it in this definition only — for example CREDENTIALS_REQUESTED, which also fires on "please do not send your password".' }),
+          ...claimBoxes.map(([, , row]) => row),
+        ], 'These settings apply only to runs of this definition. The learning release gate always keeps the frozen rubric.'),
+        section('3. Text checks', [checksWrap, ro ? null : el('button', { type: 'button', className: 'ro-btn', text: '+ Add text check', onclick: () => addCheck({}) }),
+          def.text_checks.length || !ro ? null : msg('No text checks.')],
+        'Plain phrases, matched in the reply body. No code or regular expressions needed. Runs on every draft, real or synthetic, on the server.'),
+        section('4. AI judge questions (advisory)', [judgeWrap, ro ? null : el('button', { type: 'button', className: 'ro-btn', text: '+ Add question', onclick: () => addQuestion({}) }),
+          def.judge.criteria.length || !ro ? null : msg('No judge questions.')],
+        'A model answers each question with yes or no and one sentence of reason. Only drafts of approved synthetic data are sent to the judge; real mail is never sent (REAL_DATA_NOT_JUDGED). Answers are opinions, not ground truth.'),
+        actions.length ? el('div', { className: 'ro-run-actions' }, actions) : null,
+        status,
+        section('Revisions', [table(['', 'Revision', 'Digest', 'Saved (UTC)', 'By', 'Approved', 'Approved by'],
+          d.history.slice().reverse().map((h) => [
+            h.revision === d.shown_revision ? chip('shown', 'ok') : el('button', { type: 'button', className: 'ro-link', text: 'View', onclick: () => { state.evalDef = { name: d.name, revision: h.revision }; render(); } }),
+            h.revision, short(h.digest, 16), when(h.created_at), h.created_by,
+            h.approved_by ? chip(h.self_approved ? 'self-approved' : 'approved', 'ok') : chip('not approved', 'warn'),
+            h.approved_by ? h.approved_by + ' · ' + when(h.approved_at) : '—',
+          ]))], 'Revisions are immutable. A run records the exact revision and digest it used.'),
+      ]);
+    },
+
+    async evalRun(runId) {
+      const back = el('button', { type: 'button', className: 'ro-btn', text: '← Eval definitions', onclick: () => { state.evalRun = null; render(); } });
+      const r = await apiCall('/v1/evals/runs/' + encodeURIComponent(runId));
+      if (r.status !== 200) return el('div', {}, [back, msg('Run unavailable: ' + refusalText(r), true)]);
+      const run = r.body.run;
+      if (!['completed', 'failed', 'cancelled'].includes(run.status)) {
+        setTimeout(() => { if (state.evalRun === runId && !root.hidden) render(); }, 2000);
+        return el('div', {}, [back, msg('Running: ' + (run.progress ? run.progress.done + '/' + (run.progress.total == null ? '?' : run.progress.total) + ' job(s)' : '…'))]);
+      }
+      const s = run.summary || {};
+      const req = run.request || {};
+      const yesNo = (v) => (v === true ? chip('pass', 'ok') : v === false ? chip('fail', 'warn') : '—');
+      const textNames = Object.keys(s.text_check_pass_rate || {});
+      const judgeNames = Object.keys(s.judge_answers || {});
+      return el('div', {}, [
+        back,
+        banner('info', run.note || ''),
+        section('Run ' + run.run_id, [dl([
+          ['Status', run.status + (run.error ? ' · ' + run.error : '')],
+          ['Definition', run.definition.name + '@' + run.definition.revision + ' (' + short(run.definition.digest, 12) + ')'],
+          ['Filters', ['dataset ' + (req.dataset_id || 'any'), 'program ' + (req.program || 'any'), 'model ' + (req.lm || 'any'), 'variant ' + (req.variant || 'any'), 'limit ' + req.limit].join(' · ')],
+          ['AI judge model', req.judge_lm || 'none'],
+          ['Jobs', s.jobs + ' (' + s.production_jobs + ' production, ' + s.synthetic_jobs + ' synthetic)'],
+          ['Priority accuracy', pctText(s.priority_accuracy)], ['Tag accuracy', pctText(s.tag_accuracy)],
+          ['Rubric mean (scored)', s.rubric_mean == null ? '—' : s.rubric_mean + ' (' + s.rubric_scored + ' scored, ' + s.rubric_hard_failures + ' hard failure(s))'],
+          ['Judged jobs', s.judged_jobs],
+          ['Started · finished', when(run.started_at) + ' · ' + when(run.finished_at) + ' by ' + (run.operator || '—')],
+        ])]),
+        textNames.length ? section('Text checks', [table(['Check', 'Pass rate'], textNames.map((n) => [n, pctText(s.text_check_pass_rate[n])]))]) : null,
+        judgeNames.length ? section('AI judge answers (advisory)', [table(['Question', 'Yes', 'No'], judgeNames.map((n) => [n, s.judge_answers[n].yes, s.judge_answers[n].no]))],
+          'Synthetic drafts only. Real drafts are listed as REAL_DATA_NOT_JUDGED below.') : null,
+        Object.keys(s.skipped || {}).length ? section('Skipped or failed parts', [table(['Part : code', 'Jobs'], Object.entries(s.skipped).map(([k, n]) => [k, n]))],
+          'REAL_DATA_NOT_JUDGED / REAL_DATA_NOT_SCORED: real mail is never sent to the judge or rubric. NO_RUBRIC_CASE: the draft has no converted synthetic case. NO_LABELS: no dataset label for that message. NO_JUDGE_MODEL: the run had no judge model.') : null,
+        section('Per-job results', [run.rows && run.rows.length ? table(
+          ['', 'Mode', 'Model · variant', 'Priority', 'Tags', 'Rubric', ...textNames, ...judgeNames.map((n) => 'Judge: ' + n)],
+          run.rows.map((row) => {
+            const lab = row.labels || {};
+            const answers = Object.fromEntries(((row.judge || {}).answers || []).map((a) => [a.name, a]));
+            const judgeSkip = (row.judge || {}).skipped || (row.judge || {}).error;
+            return [
+              el('button', { type: 'button', className: 'ro-link', text: 'Open', onclick: () => { state.job = row.job_id; render(); } }),
+              chip(row.mode || '—', row.mode === 'synthetic' ? 'ok' : ''),
+              (row.lm || '—') + (row.variant && row.variant !== 'baseline' ? ' · ' + row.variant : ''),
+              lab.skipped ? lab.skipped : 'priority_correct' in lab ? el('span', {}, [el('span', { text: lab.predicted_priority + ' vs ' + lab.gold_priority + ' ' }), yesNo(lab.priority_correct)]) : '—',
+              'tag_correct' in lab ? el('span', {}, [el('span', { text: (lab.predicted_tags || []).join(', ') + ' vs ' + lab.gold_tag + ' ' }), yesNo(lab.tag_correct)]) : '—',
+              row.rubric ? (row.rubric.skipped || (row.rubric.hard_failures && row.rubric.hard_failures.length ? '0 · ' + row.rubric.hard_failures.join(', ') : row.rubric.score)) : '—',
+              ...textNames.map((n) => yesNo((row.text_checks || {})[n])),
+              ...judgeNames.map((n) => (answers[n] ? el('span', { title: answers[n].reason || '' }, [chip(answers[n].answer, answers[n].answer === 'yes' ? 'ok' : 'warn'), el('span', { className: 'ro-note', text: ' ' + (answers[n].reason || '') })]) : (judgeSkip || '—'))),
+            ];
+          }),
+        ) : msg(run.error ? 'The run failed: ' + run.error : 'No drafts matched the filters.')]),
+      ]);
+    },
+
     async triage() {
       const t = (await getJson('/v1/triage')).triage;
       const pct = (v) => (v === null || v === undefined ? '—' : (v * 100).toFixed(1) + '% (' + v + ')');
@@ -787,11 +1342,11 @@
           ['Priority accuracy', pct(t.priority_accuracy)],
           ['Tag accuracy', pct(t.tag_accuracy)],
         ])], 'Accuracy = jobs whose prediction equals the dataset label, divided by jobs that have a label. Dataset labels can be noisy, so a mismatch is not always a model error: open a job to judge.'
-          + (t.by_model && t.by_model.length > 1 ? ' These totals pool every model; compare models below.' : '')),
-        t.by_model && t.by_model.length ? section('Accuracy by model', [table(
-          ['Model', 'Jobs', 'Labeled', 'Priority accuracy', 'Tag accuracy'],
-          t.by_model.map((m) => [m.lm || '—', m.jobs, m.labeled_jobs, pct(m.priority_accuracy), pct(m.tag_accuracy)]),
-        )], 'Each model is scored only on its own jobs. Runs with a different model create separate jobs for the same tickets.') : null,
+          + (t.by_model && t.by_model.length > 1 ? ' These totals pool every model and prompt variant; compare them below.' : '')),
+        t.by_model && t.by_model.length ? section('Accuracy by model and prompt variant', [table(
+          ['Model', 'Prompt variant', 'Jobs', 'Labeled', 'Priority accuracy', 'Tag accuracy'],
+          t.by_model.map((m) => [m.lm || '—', m.variant || 'baseline', m.jobs, m.labeled_jobs, pct(m.priority_accuracy), pct(m.tag_accuracy)]),
+        )], 'Each row is scored only on its own jobs. A different model or prompt variant creates separate jobs for the same tickets, so rows compare like for like.') : null,
         t.priority_confusion.length ? el('div', { className: 'ro-split' }, [
           section('Priority confusion (gold → predicted)', [el('p', { className: 'ro-note', text: 'Each row counts jobs with one dataset label (gold) and one model prediction. Mismatch rows show where the model systematically disagrees.' }), table(
             ['Gold', 'Predicted', 'Count', 'Match'],
@@ -807,7 +1362,7 @@
           t.rows.map((r) => [
             el('button', { type: 'button', className: 'ro-link', text: 'Open', onclick: () => { state.job = r.job_id; render(); } }),
             r.subject || '—',
-            r.lm || '—',
+            (r.lm || '—') + (r.variant && r.variant !== 'baseline' ? ' · ' + r.variant : ''),
             r.predicted_priority, r.gold_priority || '—',
             r.priority_correct === null ? '—' : chip(r.priority_correct ? 'ok' : 'wrong', r.priority_correct ? 'ok' : 'warn'),
             (r.predicted_tags || [r.predicted_tag]).join(', '), r.gold_tag || '—',
@@ -968,6 +1523,7 @@
         el('details', { className: 'ro-details' }, [el('summary', { text: 'Receipt' }), dl([
           ['LM', w.lm || w.model], ['LM version', w.lm_version], ['Network', w.network], ['Program', w.program ? w.program + '@' + (w.program_version || '') : null],
           ['Program release', w.program_release || 'baseline'], ['Program digest', short(w.program_digest, 16)],
+          ['Prompt', w.prompt_variant ? 'variant ' + w.prompt_variant.name + ' revision ' + w.prompt_variant.revision + ' (' + short(w.prompt_variant.digest, 16) + ')' : 'shipped baseline files'],
           ['Context digest', short(w.context_digest, 16)], ['Cutoff (UTC)', cutoff.sent_at], ['Later messages excluded', cutoff.excluded_later_messages],
           ['Input class', w.input_class], ['Blocked actions', r.blocked_actions],
         ])]),
