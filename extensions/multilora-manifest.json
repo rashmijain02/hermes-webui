@@ -98,6 +98,26 @@
         "health_path": "/health",
         "proxy_auth": "token-v1"
       }
+    },
+    {
+      "id": "aetherworks-studio",
+      "name": "AetherWorks Studio",
+      "description": "Studio shell (Agent Focus, Agent + Code, Demo Catalog, rehearsal frame). Starts only curated rehearsal runs through its token-v1 control sidecar; review stays in the read-only Workbench.",
+      "scripts": [
+        "aetherworks-studio/studio.js"
+      ],
+      "stylesheets": [
+        "aetherworks-studio/studio.css"
+      ],
+      "permissions": {
+        "network_external": false
+      },
+      "sidecar": {
+        "type": "loopback",
+        "origin": "http://127.0.0.1:8767",
+        "health_path": "/health",
+        "proxy_auth": "token-v1"
+      }
     }
   ]
 }

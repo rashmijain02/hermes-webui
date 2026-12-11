@@ -84,3 +84,16 @@
 @media (max-width: 640px) {
   .pd-workbench { border-left: 0; border-top: 4px solid var(--pd-accent); }
 }
+
+/* Selected job from AetherWorks Studio (contract §4): sits above the Studio shell. */
+.pd-workbench[data-selected-job] { z-index: 1000; }
+.pd-workbench .pd-tabs[hidden] { display: none; }
+.pd-title:focus { outline: none; }
+.pd-title:focus-visible { outline: 2px solid var(--pd-accent); outline-offset: 2px; }
+.pd-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0 0 var(--pd-gap); }
+.pd-facts dt { color: var(--muted, #555); font-size: 0.85em; }
+.pd-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.pd-facts code { font: 0.85em/1.4 ui-monospace, "Cascadia Code", Consolas, monospace; }
+.pd-section { margin: 12px 0 4px; font-size: 0.95em; }
+.pd-mismatch { padding: 8px; border: 2px solid var(--danger, #b3261e); border-radius: 6px; font-weight: 600; }
+.pd-no-draft { padding: 8px; border: 1px dashed var(--border, #c0c0c0); border-radius: 6px; }

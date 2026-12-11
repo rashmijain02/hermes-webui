@@ -121,6 +121,7 @@ from api.helpers import (
 from api.profiles import set_request_profile, clear_request_profile
 from api.routes import handle_delete, handle_get, handle_patch, handle_post, handle_put, apply_cors_preflight_headers, fold_api_path
 from api.startup import auto_install_agent_deps, fix_credential_permissions
+from api.rehearsal_lock import rehearsal_lock_enabled
 from api.updates import WEBUI_VERSION
 from api.crash_visibility import install_crash_visibility
 
@@ -625,7 +626,8 @@ def main() -> None:
         for mod, err in errors.items():
             print(f'     {mod}: {err}', flush=True)
         print('     Attempting to install missing dependencies from agent requirements.txt...', flush=True)
-        auto_install_agent_deps(expected_agent_dir=_AGENT_DIR)
+        if not rehearsal_lock_enabled():
+            auto_install_agent_deps(expected_agent_dir=_AGENT_DIR)
         ok, missing, errors = verify_hermes_imports()
         if not ok:
             print(f'[!!] Still missing after install attempt: {missing}', flush=True)

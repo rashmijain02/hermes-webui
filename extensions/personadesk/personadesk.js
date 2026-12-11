@@ -6,6 +6,12 @@
  * script never sees or stores that token, never writes persona data to browser storage,
  * and has no approve/reject buttons: reviews stay in the PersonaDesk review commands so
  * the UI adds no write path around the guard.
+ *
+ * Selected job (AetherWorks Studio, contract §4): the Studio dispatches
+ * `aetherworks:select-job` with {run_id, job_id, mode, controller, writer} on this page. The
+ * drawer then shows exactly that job, fetched with `drafts?job_id=` and `evidence?job_id=`,
+ * never "the latest" draft. The Studio's ids are display-only; the Workbench never calls the
+ * Studio sidecar and adds no write control.
  */
 (() => {
   'use strict';
@@ -65,11 +71,11 @@
   // ---- shell ------------------------------------------------------------------------
   const tabs = el('nav', { className: 'pd-tabs', role: 'tablist', 'aria-label': 'Workbench panels' });
   const body = el('div', { className: 'pd-body', role: 'tabpanel', 'aria-live': 'polite' });
-  const title = el('h2', { className: 'pd-title', text: 'Workbench' });
+  const title = el('h2', { className: 'pd-title', text: 'Workbench', tabindex: '-1' });
   const subtitle = el('p', { className: 'pd-subtitle', text: 'PersonaDesk' });
   const refreshBtn = el('button', { type: 'button', className: 'pd-icon-btn', 'aria-label': 'Refresh', title: 'Refresh', text: '↻' });
-  const closeBtn = el('button', { type: 'button', className: 'pd-icon-btn', 'aria-label': 'Close Workbench', title: 'Close', text: '×' });
-  const drawer = el('aside', { id: ROOT_ID, className: 'pd-workbench', 'aria-label': 'PersonaDesk Workbench', hidden: '' }, [
+  const closeBtn = el('button', { type: 'button', className: 'pd-icon-btn', 'aria-label': 'Close Workbench', title: 'Close', text: '×', 'data-testid': 'workbench-close' });
+  const drawer = el('aside', { id: ROOT_ID, className: 'pd-workbench', 'aria-label': 'PersonaDesk Workbench', 'data-testid': 'workbench-root', hidden: '' }, [
     el('header', { className: 'pd-header' }, [
       el('div', {}, [title, subtitle]),
       el('div', { className: 'pd-actions' }, [refreshBtn, closeBtn]),
@@ -85,11 +91,35 @@
 
   let layout = null;
   let current = null;
+  let selection = null; // {run_id, job_id, mode, controller, writer} from the Studio, or null
+  let opener = null; // element that selected the job; refocused when the drawer closes
+  let selectSeq = 0;
 
   function setOpen(open) {
     drawer.hidden = !open;
     toggle.setAttribute('aria-expanded', String(open));
-    if (open && !layout) load();
+    if (!open) {
+      const back = opener;
+      opener = null;
+      if (selection) clearSelection();
+      if (back && back.isConnected && typeof back.focus === 'function') back.focus();
+      return;
+    }
+    if (!layout) load();
+  }
+
+  // Leave selected-job mode; the next open shows the persona panels as before.
+  function clearSelection() {
+    selection = null;
+    selectSeq += 1;
+    drawer.removeAttribute('data-selected-job');
+    tabs.hidden = false;
+    body.replaceChildren();
+    if (layout) {
+      title.textContent = layout.display_name;
+      subtitle.textContent = layout.role + ' · Workbench';
+      show(current);
+    }
   }
 
   function message(text, kind) {
@@ -146,6 +176,7 @@
   };
 
   async function show(panelId) {
+    if (selection) return; // the selected job owns the body until the drawer closes
     const panel = layout.panels.find((p) => p.id === panelId) || layout.panels[0];
     current = panel.id;
     if (storage) storage.set('lastPanel', panel.id);
@@ -173,7 +204,7 @@
       layout = (await getJson('/v1/layout')).layout;
     } catch (err) {
       layout = null;
-      message(err.message, 'error');
+      if (!selection) message(err.message, 'error');
       return;
     }
     drawer.dataset.persona = layout.persona;
@@ -181,8 +212,10 @@
     drawer.dataset.font = layout.style.font;
     drawer.dataset.contrast = layout.style.contrast;
     if (/^#[0-9a-fA-F]{6}$/.test(layout.style.accent)) drawer.style.setProperty('--pd-accent', layout.style.accent);
-    title.textContent = layout.display_name;
-    subtitle.textContent = layout.role + ' · Workbench';
+    if (!selection) {
+      title.textContent = layout.display_name;
+      subtitle.textContent = layout.role + ' · Workbench';
+    }
     tabs.replaceChildren(...layout.panels.map((p) => el('button', {
       type: 'button', role: 'tab', className: 'pd-tab' + (p.available ? '' : ' pd-tab-planned'),
       'data-panel': p.id, 'aria-selected': 'false', text: p.title,
@@ -192,9 +225,150 @@
     show(layout.panels.some((p) => p.id === remembered) ? remembered : layout.default_panel);
   }
 
+  // ---- selected job (contract §4) -----------------------------------------------------
+  // Shows exactly the job the Studio selected. Every value comes from this sidecar except
+  // the run id and mode labels, which the Studio read from its own run record.
+  const SAFE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+  const JOB_ID = /^job-[0-9a-f]{12}$/;
+  const POLICY_ID = 'policy:support-escalation';
+
+  function cleanDetail(detail) {
+    const d = detail && typeof detail === 'object' ? detail : {};
+    const pick = (k) => (typeof d[k] === 'string' && SAFE_ID.test(d[k]) ? d[k] : null);
+    return {
+      run_id: pick('run_id'), job_id: pick('job_id'), mode: pick('mode'),
+      controller: pick('controller'), writer: pick('writer'),
+    };
+  }
+
+  function fact(label, value, testid, mono) {
+    const empty = value === null || value === undefined || value === '';
+    return [
+      el('dt', { text: label }),
+      el('dd', {}, [el(mono && !empty ? 'code' : 'span', {
+        className: 'pd-value', 'data-testid': testid || null, text: empty ? '—' : String(value),
+      })]),
+    ];
+  }
+
+  function selectionFacts(sel) {
+    const mode = [sel.mode, sel.controller && 'controller: ' + sel.controller,
+      sel.writer && 'writer: ' + sel.writer].filter(Boolean).join(' · ');
+    return el('dl', { className: 'pd-facts' }, [
+      ...fact('Run', sel.run_id, 'workbench-run-id', true),
+      ...fact('Job', sel.job_id, 'workbench-job-id', true),
+      ...fact('Mode', mode, 'workbench-mode', false),
+    ]);
+  }
+
+  async function getJsonOrMissing(path) {
+    let resp;
+    try {
+      resp = await fetch(SIDECAR + path, {
+        method: 'GET', credentials: 'same-origin', cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+    } catch (err) {
+      throw new Error('Network error while contacting WebUI.');
+    }
+    if (resp.status === 404) return null; // unknown, other persona or not awaiting review
+    if (!resp.ok) throw new Error(STATUS_HELP[resp.status] || ('Sidecar request failed (HTTP ' + resp.status + ').'));
+    return resp.json();
+  }
+
+  function renderSelected(sel, drafts, evidence) {
+    const nodes = [selectionFacts(sel)];
+    const draft = drafts.length ? drafts[0] : null;
+    if (!draft) {
+      nodes.push(el('p', {
+        className: 'pd-msg pd-no-draft', 'data-testid': 'workbench-no-draft',
+        text: 'No reviewable draft for this run. A failed or interrupted run never produces a draft for review.',
+      }));
+      body.replaceChildren(...nodes);
+      return;
+    }
+    if (draft.job_id !== sel.job_id) {
+      nodes.push(el('p', {
+        className: 'pd-msg pd-msg-error pd-mismatch', 'data-testid': 'workbench-mismatch', role: 'alert',
+        text: 'Mismatch: the Workbench returned job ' + draft.job_id + ' but the Studio selected job '
+          + sel.job_id + '. Do not rely on this draft; select the run again.',
+      }));
+    }
+    const fromEndpoint = evidence.filter((e) => e.job_id === draft.job_id && e.draft_id === draft.draft_id);
+    const refs = fromEndpoint.length ? fromEndpoint : (draft.evidence || []);
+    const policy = refs.find((e) => e.source_id === POLICY_ID || e.id === POLICY_ID) || null;
+    const fixture = refs.find((e) => e.kind === 'fixture') || null;
+    nodes.push(el('dl', { className: 'pd-facts' }, [
+      ...fact('Draft', draft.draft_id, 'workbench-draft-id', true),
+      ...fact('Draft revision', draft.revision, null, false),
+      ...fact('Artifact hash', draft.artifact_hash, 'workbench-artifact-hash', true),
+      ...fact('Fixture', draft.fixture_id, null, true),
+      ...fact('Fixture hash', fixture ? fixture.content_hash : null, 'workbench-fixture-hash', true),
+      ...fact(POLICY_ID + ' version', policy ? policy.policy_version : null, 'workbench-policy-version', true),
+      ...fact(POLICY_ID + ' hash', policy ? policy.content_hash : null, 'workbench-policy-hash', true),
+    ]));
+    nodes.push(
+      el('h3', { className: 'pd-section', text: 'Stored draft · awaiting human review' }),
+      el('pre', { className: 'pd-draft', 'data-testid': 'workbench-draft-body', text: draft.body }),
+      el('h4', { className: 'pd-section', text: 'Blocked for this persona' }),
+      el('p', { className: 'pd-blocked', 'data-testid': 'workbench-blocked-actions' },
+        (draft.blocked_actions || []).map((a) => el('span', { className: 'pd-chip pd-chip-blocked', text: a }))),
+    );
+    if ((draft.uncertainties || []).length) {
+      nodes.push(el('h4', { className: 'pd-section', text: 'Uncertainties' }),
+        el('ul', {}, draft.uncertainties.map((u) => el('li', { text: u }))));
+    }
+    if (refs.length) {
+      nodes.push(el('h4', { className: 'pd-section', text: 'Evidence' }),
+        table(['Kind', 'Source', 'Version', 'Hash'], refs.map((e) => [
+          e.kind, e.source_id, e.policy_version === undefined ? null : String(e.policy_version),
+          e.content_hash || null])));
+    }
+    body.replaceChildren(...nodes);
+  }
+
+  async function loadSelected() {
+    const sel = selection;
+    const seq = ++selectSeq;
+    title.textContent = 'Selected run';
+    subtitle.textContent = 'Read-only review of one job';
+    tabs.hidden = true;
+    drawer.setAttribute('data-selected-job', '');
+    body.replaceChildren(selectionFacts(sel), el('p', { className: 'pd-msg', text: 'Loading the stored draft for this job…' }));
+    if (!sel.job_id || !JOB_ID.test(sel.job_id)) {
+      renderSelected(sel, [], []);
+      return;
+    }
+    const q = '?job_id=' + encodeURIComponent(sel.job_id);
+    try {
+      const [drafts, evidence] = await Promise.all([
+        getJsonOrMissing('/v1/drafts' + q), getJsonOrMissing('/v1/evidence' + q),
+      ]);
+      if (seq !== selectSeq) return;
+      renderSelected(sel, (drafts && drafts.drafts) || [], (evidence && evidence.evidence) || []);
+    } catch (err) {
+      if (seq !== selectSeq) return;
+      body.replaceChildren(selectionFacts(sel), el('p', { className: 'pd-msg pd-msg-error', text: err.message }));
+    }
+  }
+
+  document.addEventListener('aetherworks:select-job', (event) => {
+    const active = document.activeElement;
+    if (active && active !== document.body && !drawer.contains(active)) opener = active;
+    selection = cleanDetail(event.detail);
+    drawer.hidden = false;
+    toggle.setAttribute('aria-expanded', 'true');
+    loadSelected();
+    title.focus();
+  });
+
   toggle.addEventListener('click', () => setOpen(drawer.hidden));
   closeBtn.addEventListener('click', () => setOpen(false));
-  refreshBtn.addEventListener('click', () => (layout ? show(current) : load()));
+  refreshBtn.addEventListener('click', () => {
+    if (selection) loadSelected();
+    else if (layout) show(current);
+    else load();
+  });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !drawer.hidden) setOpen(false);
   });
@@ -202,7 +376,7 @@
   if (ext && ext.events) {
     ext.events.on('turn:complete', () => {
       const wanted = settings ? settings.get('refresh_after_turn') !== false : true;
-      if (wanted && layout && !drawer.hidden) show(current);
+      if (wanted && layout && !drawer.hidden && !selection) show(current);
     });
   }
 
