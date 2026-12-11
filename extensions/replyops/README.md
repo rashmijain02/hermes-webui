@@ -51,6 +51,8 @@ Use isolated state directories so your real Hermes home is untouched.
    Or use `multilora-manifest.json`, which loads it next to the Workshop Hub and the
    PersonaDesk Workbench (`ux-workspace/scripts/start_workspace.py --replyops-profile ...`
    in `multi-lora` does this).
+   AetherWorks Studio uses `studio-manifest.json` instead: its control sidecar and the
+   ReplyOps API occupy port 8767 in separate launch modes and must not share a manifest.
 3. Sign in, open **Settings → Extensions**, and grant sidecar proxy consent for `replyops`.
    WebUI then mints the token file the sidecar reads.
 4. Click **ReplyOps** (top right).

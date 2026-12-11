@@ -1,0 +1,74 @@
+{
+  "extensions": [
+    {
+      "id": "workshop-hub",
+      "name": "Workshop Hub",
+      "description": "Read-only hub for the multi-lora workshops: overview, docs, commands to copy and ready-made Hermes prompts.",
+      "scripts": ["workshop-hub/hub.js"],
+      "stylesheets": ["workshop-hub/hub.css"],
+      "permissions": {
+        "network_external": false,
+        "storage": {"owned": true}
+      },
+      "settings_schema": [
+        {
+          "key": "open_on_load",
+          "type": "boolean",
+          "label": "Open the Workshop Hub when WebUI loads",
+          "default": false
+        }
+      ],
+      "sidecar": {
+        "type": "loopback",
+        "origin": "http://127.0.0.1:8766",
+        "health_path": "/health",
+        "proxy_auth": "token-v1"
+      }
+    },
+    {
+      "id": "personadesk",
+      "name": "PersonaDesk Workbench",
+      "description": "Read-only Workbench drawer beside the chat: work queue, drafts awaiting review and their evidence for one PersonaDesk persona.",
+      "scripts": ["personadesk/personadesk.js"],
+      "stylesheets": ["personadesk/personadesk.css"],
+      "permissions": {
+        "network_external": false,
+        "storage": {"owned": true}
+      },
+      "settings_schema": [
+        {
+          "key": "open_on_load",
+          "type": "boolean",
+          "label": "Open the Workbench when WebUI loads",
+          "default": false
+        },
+        {
+          "key": "refresh_after_turn",
+          "type": "boolean",
+          "label": "Refresh the Workbench after each chat turn",
+          "default": true
+        }
+      ],
+      "sidecar": {
+        "type": "loopback",
+        "origin": "http://127.0.0.1:8765",
+        "health_path": "/health",
+        "proxy_auth": "token-v1"
+      }
+    },
+    {
+      "id": "aetherworks-studio",
+      "name": "AetherWorks Studio",
+      "description": "Studio shell (Agent Focus, Agent + Code, Demo Catalog, rehearsal frame). Starts only curated rehearsal runs through its token-v1 control sidecar; review stays in the read-only Workbench.",
+      "scripts": ["aetherworks-studio/studio.js"],
+      "stylesheets": ["aetherworks-studio/studio.css"],
+      "permissions": {"network_external": false},
+      "sidecar": {
+        "type": "loopback",
+        "origin": "http://127.0.0.1:8767",
+        "health_path": "/health",
+        "proxy_auth": "token-v1"
+      }
+    }
+  ]
+}
